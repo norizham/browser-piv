@@ -323,6 +323,8 @@
     $('stepText').textContent = 'Vector spacing of the result: ' + (l.length > 1 ? l[l.length - 1] / 2 : num('step1')) + ' px.';
     $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'Region inactive. The full image is analyzed.';
     $('calText').textContent = c.on ? 'Scale: ' + fmt(c.scale * 1e6) + ' µm/px. One px/frame equals ' + fmt(c.scale / c.dt) + ' m/s.' : 'Results are in pixels per frame until distance and time step are given.';
+    $('rangeText').textContent = 'Color bar range, ' + barTitle();
+    $('rangeNote').textContent = num('cMin') !== null && num('cMax') !== null && num('cMin') >= num('cMax') ? 'The maximum must be larger than the minimum.' : num('cMin') === null && num('cMax') === null ? 'Automatic range. Type values to fix it.' : 'Empty fields are set automatically.';
     $('limText').textContent = 'Limits (' + unit('u') + ')';
     const lim = displayRect();
     ['uMin', 'uMax', 'vMin', 'vMax'].forEach((id, i) => { if (document.activeElement !== $(id)) $(id).value = lim[i] === null ? '' : +lim[i].toPrecision(5); });
@@ -379,7 +381,7 @@
   const mapOn = () => /both|contour/.test($('plotType').value);
   function range(k) {
     let lo = num('cMin'), hi = num('cMax');
-    if (k === 'angle') return [-180, 180];
+    if (k === 'angle') { lo ??= -180; hi ??= 180; }
     if (lo === null || hi === null) {
       const a = PIV.percentile(shown[k], 0.005), b = PIV.percentile(shown[k], 0.995);
       if (Q[k][3]) { const m = Math.max(Math.abs(a), Math.abs(b)) || 1; lo ??= -m; hi ??= m; } else { lo ??= k === 'corr' ? Math.min(0, a) : 0; hi ??= b || 1; }
@@ -495,16 +497,34 @@
     }
     return out;
   }
-  function colorbar(c, x, y, w, h, px, ink) {
-    const k = $('quantity').value;
-    if (!shown || !mapOn()) return;
-    const [lo, hi] = range(k), m = mapOf(k);
-    for (let i = 0; i < 256; i++) { c.fillStyle = 'rgb(' + m[i] + ')'; c.fillRect(x, y + h * (1 - (i + 1) / 256), w, h / 256 + 1); }
-    c.strokeStyle = ink; c.lineWidth = px; c.strokeRect(x, y, w, h);
-    c.fillStyle = ink; c.font = 13 * px + 'px Inter, system-ui, sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left';
-    for (let i = 0; i <= 4; i++) c.fillText(tick(lo + (hi - lo) * i / 4), x + w + 6 * px, y + h * (1 - i / 4));
+  /* Space for the color bar around the image: left, right, top, bottom. */
+  function barInset(px) {
+    const p = $('barPos').value;
+    if (!shown || !mapOn() || p === 'none') return [0, 0, 0, 0];
+    return ['left', 'right', 'top', 'bottom'].map(q => q !== p ? 0 : (q === 'left' || q === 'right' ? 112 : 68) * px);
   }
-  const barTitle = () => { const k = mapOn() ? $('quantity').value : ''; return k ? Q[k][0] + (unit(k) ? ' (' + unit(k) + ')' : '') : ''; };
+  /* Draws the color bar into the strip (x, y, w, h) next to the image. */
+  function colorbar(c, x, y, w, h, px, ink) {
+    const k = $('quantity').value, [lo, hi] = range(k), m = mapOf(k), flat = /top|bottom/.test($('barPos').value);
+    const pad = (flat ? 40 : 24) * px, len = (flat ? w : h) - 2 * pad, n = 4;
+    c.font = 13 * px + 'px Inter, system-ui, sans-serif'; c.textBaseline = 'middle';
+    for (let i = 0; i < 256; i++) {
+      c.fillStyle = 'rgb(' + m[i] + ')';
+      if (flat) c.fillRect(x + pad + len * i / 256, y + 8 * px, len / 256 + (i < 255 ? 1 : 0), 16 * px);
+      else c.fillRect(x + 28 * px, y + pad + len * (1 - (i + 1) / 256), 16 * px, len / 256 + (i ? 1 : 0));
+    }
+    c.strokeStyle = c.fillStyle = ink; c.lineWidth = px;
+    if (flat) c.strokeRect(x + pad, y + 8 * px, len, 16 * px); else c.strokeRect(x + 28 * px, y + pad, 16 * px, len);
+    c.textAlign = flat ? 'center' : 'left';
+    for (let i = 0; i <= n; i++) {
+      const t = tick(lo + (hi - lo) * i / n);
+      if (flat) c.fillText(t, x + pad + len * i / n, y + 36 * px); else c.fillText(t, x + 50 * px, y + pad + len * (1 - i / n));
+    }
+    c.textAlign = 'center';
+    if (flat) c.fillText(barTitle(), x + w / 2, y + 56 * px);
+    else { c.save(); c.translate(x + 14 * px, y + h / 2); c.rotate(-Math.PI / 2); c.fillText(barTitle(), 0, 0); c.restore(); }
+  }
+  const barTitle = () => { const k = $('quantity').value; return k ? Q[k][0] + (unit(k) ? ' (' + unit(k) + ')' : '') : ''; };
 
   function draw() {
     const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -513,9 +533,10 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = '#050806'; g.fillRect(0, 0, r.width, r.height);
     if (!S.size || !S.frames.length) return;
-    const bar = shown && mapOn() ? 112 : 0, v = S.view;
-    if (v.fit) { v.s = Math.min((r.width - bar) / S.size.w, r.height / S.size.h); v.x = (r.width - bar - S.size.w * v.s) / 2; v.y = (r.height - S.size.h * v.s) / 2; }
-    g.save(); g.beginPath(); g.rect(0, 0, r.width - bar, r.height); g.clip();
+    const [bl, br, bt, bb] = barInset(1), v = S.view, iw = r.width - bl - br, ih = r.height - bt - bb;
+    $('msg').style.bottom = bb + 10 + 'px'; $('hint').style.top = bt + 10 + 'px';
+    if (v.fit) { v.s = Math.min(iw / S.size.w, ih / S.size.h); v.x = bl + (iw - S.size.w * v.s) / 2; v.y = bt + (ih - S.size.h * v.s) / 2; }
+    g.save(); g.beginPath(); g.rect(bl, bt, iw, ih); g.clip();
     const { X, Y, path } = scene(g, v, 1);
     if (S.roi) { g.strokeStyle = '#4db8ff'; g.lineWidth = 2; g.strokeRect(X(S.roi[0]), Y(S.roi[1]), S.roi[2] * v.s, S.roi[3] * v.s); }
     if (S.distance) { path(S.distance); g.strokeStyle = '#ff7ad9'; g.lineWidth = 2; g.stroke(); }
@@ -534,10 +555,7 @@
         for (const p of S.draft) g.fillRect(X(p[0] + 0.5) - 3, Y(p[1] + 0.5) - 3, 6, 6); }
     }
     g.restore();
-    if (bar) {
-      colorbar(g, r.width - 84, 24, 16, r.height - 48, 1, '#dfeee5');
-      const x = r.width - 98; g.save(); g.translate(x, r.height / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(barTitle(), 0, 0); g.restore();
-    }
+    if (bl + br + bt + bb) colorbar(g, br ? r.width - br : 0, bb ? r.height - bb : 0, bl + br || r.width, bt + bb || r.height, 1, '#dfeee5');
   }
 
   /* ---------- Drawing tools ---------- */
@@ -911,14 +929,14 @@
     return save(stem() + '_profile.csv', csv([['distance [' + L + ']', ...head().slice(2, -1)], ...profile().map(e => [n7(e.s), ...cols.map(k => n7(e.at(k)))])]));
   });
   $('savePng').onclick = exporting(async () => {
-    const z = Math.max(1, 1600 / S.size.w), px = Math.max(1, S.size.w * z / 900), pad = 16 * px, bar = mapOn() ? 110 * px : 0, top = 30 * px;
-    const c = Object.assign(document.createElement('canvas'), { width: Math.round(S.size.w * z + 2 * pad + bar), height: Math.round(S.size.h * z + pad + top) }), q = c.getContext('2d');
+    const z = Math.max(1, 1600 / S.size.w), px = Math.max(1, S.size.w * z / 900), pad = 16 * px, [bl, br, bt, bb] = barInset(px), iw = S.size.w * z, ih = S.size.h * z;
+    const c = Object.assign(document.createElement('canvas'), { width: Math.round(iw + 2 * pad + bl + br), height: Math.round(ih + 2 * pad + bt + bb) }), q = c.getContext('2d'), x = pad + bl, y = pad + bt;
     q.fillStyle = '#fff'; q.fillRect(0, 0, c.width, c.height);
-    q.save(); q.beginPath(); q.rect(pad, top, S.size.w * z, S.size.h * z); q.clip();
-    scene(q, { s: z, x: pad, y: top }, px);
+    q.save(); q.beginPath(); q.rect(x, y, iw, ih); q.clip();
+    scene(q, { s: z, x, y }, px);
     q.restore();
-    colorbar(q, pad * 2 + S.size.w * z, top, 18 * px, S.size.h * z, px, '#000');
-    q.fillStyle = '#000'; q.font = 14 * px + 'px Inter, system-ui, sans-serif'; q.textAlign = 'left'; q.textBaseline = 'middle'; q.fillText(barTitle(), pad, top / 2);
+    if (bl + br) colorbar(q, br ? x + iw : pad / 2, y, bl + br, ih, px, '#000');
+    if (bt + bb) colorbar(q, x, bb ? y + ih : pad / 2, iw, bt + bb, px, '#000');
     await save(stem() + '.png', await new Promise(r => c.toBlob(r, 'image/png')));
   });
   $('saveSet').onclick = exporting(() => save('piv_settings.json', new Blob([JSON.stringify(readSettings(), null, 2)], { type: 'application/json' })));
@@ -997,7 +1015,7 @@
   addEventListener('keydown', e => { if (e.key === 'Escape') { closeMenus(); if (W.kind && !W.draft) plotClose(); } });
 
   const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'passes', 'w1', 'w2', 'w3', 'w4', 'step1', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
-  const displayIds = new Set(['quantity', 'plotType', 'lines', 'levels', 'colLines', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV', 'histSel', 'bins']);
+  const displayIds = new Set(['quantity', 'plotType', 'lines', 'levels', 'colLines', 'barPos', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV', 'histSel', 'bins']);
   $('side').addEventListener('change', e => {
     const id = e.target.id;
     if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;

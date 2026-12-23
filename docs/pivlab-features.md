@@ -16,7 +16,7 @@ Image acquisition is left out as requested.
 | Derived maps | Velocity magnitude, u, v, vorticity, divergence, shear rate, strain rate, Q criterion, flow direction, correlation coefficient |
 | Data | Spatial smoothing, mean flow subtraction, time average, standard deviation, turbulent kinetic energy |
 | Statistics | Mean, standard deviation, minimum and maximum, histogram of u, v, magnitude and sub-pixels with adjustable bins, scatter plot of u and v |
-| Display | Vectors, contour or both, contour lines, streamlines, several color maps, vector scale, width, density and colors |
+| Display | Vectors, contour or both, contour lines, color bar position and range, streamlines, several color maps, vector scale, width, density and colors |
 | Extraction | Poly-line profile, area mean, minimum, maximum and circulation, distance and angle |
 | Synthetic images | Hamel-Oseen vortex, Rankine vortex, linear shift, rotation |
 | Export | CSV, Tecplot, ParaView (VTK), PNG figure, settings file |

@@ -115,8 +115,7 @@
       <div class="two"><span><label for="subU">Subtract u</label><input type="number" id="subU" value="0" step="any"></span><span><label for="subV">Subtract v</label><input type="number" id="subV" value="0" step="any"></span></div>
       <div class="row"><button type="button" id="meanU">Mean u</button><button type="button" id="meanV">Mean v</button></div>
       <p class="note" id="subText"></p>
-      <div class="two"><span><label for="cMin">Color map minimum</label><input type="number" id="cMin" value="" step="any" placeholder="auto"></span><span><label for="cMax">Color map maximum</label><input type="number" id="cMax" value="" step="any" placeholder="auto"></span></div>
-      <button type="button" id="autoScale">Autoscale colors</button>
+      <button type="button" data-open="plot">Color bar range and position</button>
     </section>
     <section class="panel" data-panel="temporal" hidden>
       <h2>Derive temporal parameters</h2>
@@ -126,7 +125,9 @@
     </section>
     <section class="panel" data-panel="plot" hidden>
       <h2>Modify plot appearance</h2>
-      <label for="plotType">Plot type</label><select id="plotType"><option value="both">Vectors and contour</option><option value="vectors">Vectors only</option><option value="contour">Contour only</option><option value="image">Image only</option></select><label class="check"><input type="checkbox" id="lines">Contour lines</label><label for="levels">Number of contour levels</label><input type="number" id="levels" value="10" min="2" max="50"><label for="colLines">Contour line color</label><input type="color" id="colLines" value="#000000">
+      <label for="plotType">Plot type</label><select id="plotType"><option value="both">Vectors and contour</option><option value="vectors">Vectors only</option><option value="contour">Contour only</option><option value="image">Image only</option></select><h3>Color bar</h3><label for="barPos">Position</label><select id="barPos"><option value="right">Right</option><option value="left">Left</option><option value="top">Top</option><option value="bottom">Bottom</option><option value="none">Hidden</option></select>
+      <fieldset class="limits"><legend id="rangeText">Color bar range</legend><input type="number" id="cMin" step="any" placeholder="min (auto)" aria-label="Color bar minimum"><input type="number" id="cMax" step="any" placeholder="max (auto)" aria-label="Color bar maximum"></fieldset><p class="note" id="rangeNote"></p><button type="button" id="autoScale">Automatic range</button>
+      <h3>Contour and vectors</h3><label class="check"><input type="checkbox" id="lines">Contour lines</label><label for="levels">Number of contour levels</label><input type="number" id="levels" value="10" min="2" max="50"><label for="colLines">Contour line color</label><input type="color" id="colLines" value="#000000">
       <label for="vScale">Vector scale</label><input type="number" id="vScale" value="1" min="0.1" step="0.25">
       <label for="vWidth">Vector width (px)</label><input type="number" id="vWidth" value="1" min="0.25" max="10" step="0.25"><label for="every">Plot every nth vector (0 = automatic)</label><input type="number" id="every" value="0" min="0" max="20">
       <div class="two"><span><label for="colValid">Valid vectors</label><input type="color" id="colValid" value="#ffffff"></span><span><label for="colInter">Interpolated vectors</label><input type="color" id="colInter" value="#ff9d2e"></span></div>
