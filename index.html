@@ -57,7 +57,7 @@
       <h2>Image masking</h2>
       <button type="button" data-tool="mask">Add polygon mask</button>
       <div class="row"><button type="button" id="maskUndo">Remove last</button><button type="button" id="maskClear">Delete all</button></div>
-      <p class="note">Vectors inside a mask are excluded, for example on walls or solid objects.</p>
+      <p class="note">Click the corners, then click the first point again to close the mask. Vectors inside a mask are excluded, for example on walls or solid objects.</p>
     </section>
     <section class="panel" data-panel="piv" hidden>
       <h2>PIV settings</h2>
@@ -209,7 +209,7 @@
     </section>
   </form>
   <section id="stage"><canvas id="canvas" tabindex="0" aria-label="Image and velocity field viewer"></canvas>
-    <p id="hint" hidden><span></span><button type="button" id="hintDone" hidden>Finish</button><button type="button" id="hintCancel">Cancel</button></p>
+    <p id="hint" hidden><span></span><button type="button" id="hintDone" class="primary" hidden>Finish</button><button type="button" id="hintUndo" hidden>Undo point</button><button type="button" id="hintCancel">Cancel</button></p>
     <p id="msg" role="status"></p></section>
 </main>
 <script src="vendor/pako_inflate.min.js"></script>

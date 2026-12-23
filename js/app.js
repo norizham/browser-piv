@@ -133,12 +133,16 @@
     }
     return S.background = b;
   }
+  let maskCache = {};
   function maskArray() {
     if (!S.masks.length) return null;
+    const key = S.epoch + JSON.stringify(S.masks);
+    if (maskCache.key === key) return maskCache.data;
     const { w, h } = S.size, c = Object.assign(document.createElement('canvas'), { width: w, height: h }), q = c.getContext('2d');
     for (const m of S.masks) { q.beginPath(); m.forEach(([x, y]) => q.lineTo(x + 0.5, y + 0.5)); q.fill(); }
     const p = q.getImageData(0, 0, w, h).data, o = new Uint8Array(w * h);
     for (let i = 0; i < o.length; i++) o[i] = p[4 * i + 3] > 127 ? 1 : 0;
+    maskCache = { key, data: o };
     return o;
   }
 
@@ -230,10 +234,21 @@
 
   /* ---------- Results ---------- */
 
+  /* Applies the current masks to a finished analysis, so that a new mask takes effect at once. */
+  function masked(raw) {
+    const m = maskArray();
+    if (!m) return raw;
+    const o = { ...raw, u: raw.u.slice(), v: raw.v.slice(), type: raw.type.slice() }, { w, h } = S.size;
+    for (let i = 0; i < o.type.length; i++) {
+      const x = Math.min(w - 1, Math.round(o.x[i % o.w])), y = Math.min(h - 1, Math.round(o.y[(i / o.w) | 0]));
+      if (m[y * w + x]) { o.type[i] = 0; o.u[i] = o.v[i] = NaN; }
+    }
+    return o;
+  }
   function field(p) {
     if (!S.raw[p]) return null;
     let f = S.valid.get(p);
-    if (!f) S.valid.set(p, f = PIV.validateField(S.raw[p], validationSettings(p)));
+    if (!f) S.valid.set(p, f = PIV.validateField(masked(S.raw[p]), validationSettings(p)));
     return f;
   }
   function donePairs() {
@@ -454,7 +469,13 @@
       const pts = S.hover ? [...S.draft, S.hover] : S.draft;
       g.strokeStyle = '#ffe14d'; g.lineWidth = 2;
       if (S.tool === 'roi' && pts.length > 1) { const [a, b] = [pts[0], pts[pts.length - 1]]; g.strokeRect(X(Math.min(a[0], b[0])), Y(Math.min(a[1], b[1])), Math.abs(a[0] - b[0]) * v.s, Math.abs(a[1] - b[1]) * v.s); }
-      else { path(pts); g.stroke(); g.fillStyle = '#ffe14d'; for (const p of S.draft) g.fillRect(X(p[0] + 0.5) - 3, Y(p[1] + 0.5) - 3, 6, 6); }
+      else {
+        const close = S.hover && nearStart(S.hover);
+        path(close ? S.draft : pts, close);
+        if (S.tool !== 'profile' && S.draft.length > 1) { g.fillStyle = '#ffe14d33'; g.fill(); }
+        g.stroke(); g.fillStyle = '#ffe14d';
+        if (S.tool !== 'profile' && S.draft.length > 2) { g.beginPath(); g.arc(X(S.draft[0][0] + 0.5), Y(S.draft[0][1] + 0.5), close ? 11 : 8, 0, 7); if (close) g.fill(); else g.stroke(); }
+        for (const p of S.draft) g.fillRect(X(p[0] + 0.5) - 3, Y(p[1] + 0.5) - 3, 6, 6); }
     }
     g.restore();
     if (bar) {
@@ -466,8 +487,8 @@
   /* ---------- Drawing tools ---------- */
 
   const hints = {
-    roi: 'Drag a rectangle around the region to analyze.', mask: 'Click the corners of the polygon, then select Finish.',
-    scale: 'Drag along a known distance in the image.', profile: 'Click the points of the line, then select Finish.', area: 'Click the corners of the area, then select Finish.', distance: 'Drag between two points.',
+    roi: 'Drag a rectangle around the region to analyze.', mask: 'Click the corners of the mask.',
+    scale: 'Drag along a known distance in the image.', profile: 'Click the points of the line.', area: 'Click the corners of the area.', distance: 'Drag between two points.',
     origin: 'Click the position of the coordinate origin.', delete: 'Click vectors to delete them.'
   };
   const isPoly = t => t === 'mask' || t === 'profile' || t === 'area';
@@ -475,13 +496,25 @@
     S.tool = S.tool === t ? null : t; S.draft = []; S.hover = null;
     document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === S.tool));
     $('stage').classList.toggle('draw', !!S.tool);
-    $('hint').hidden = !S.tool; $('hintDone').hidden = !isPoly(S.tool);
+    $('hint').hidden = !S.tool; $('hintDone').hidden = $('hintUndo').hidden = !isPoly(S.tool);
+    $('hintDone').textContent = S.tool === 'mask' ? 'Close and set mask' : S.tool === 'area' ? 'Close area' : 'Finish line';
     if (S.tool) { $('hint').firstElementChild.textContent = hints[S.tool]; say(''); }
+    if (isPoly(S.tool)) { polyHint(); canvas.focus({ preventScroll: true }); }
     draw();
   }
+  const minPoints = () => S.tool === 'profile' ? 2 : 3;
+  const nearStart = p => S.tool !== 'profile' && S.draft.length > 2 && Math.hypot(p[0] - S.draft[0][0], p[1] - S.draft[0][1]) * S.view.s < 14;
+  function polyHint() {
+    const n = S.draft.length, ready = n >= minPoints(), what = S.tool === 'mask' ? 'mask' : S.tool === 'area' ? 'area' : 'line';
+    $('hintDone').disabled = !ready; $('hintUndo').disabled = !n;
+    $('hint').firstElementChild.textContent = !ready ? hints[S.tool] : S.tool === 'profile'
+      ? 'Double-click or press Enter to finish the line.' : 'Click the first point, double-click or press Enter to close the ' + what + '.';
+  }
+  function undoPoint() { S.draft.pop(); polyHint(); draw(); }
   function finishTool() {
+    if (isPoly(S.tool) && S.draft.length < minPoints()) return;
     const d = S.draft, t = S.tool, inX = v => Math.max(0, Math.min(S.size.w, Math.round(v))), inY = v => Math.max(0, Math.min(S.size.h, Math.round(v)));
-    if (t === 'mask' && d.length > 2) S.masks.push(d.map(p => p.map(q => +q.toFixed(1))));
+    if (t === 'mask') { S.masks.push(d.map(p => p.map(q => +q.toFixed(1)))); S.valid.clear(); }
     if (d.length > 1) {
       const [a, b] = [d[0], d[d.length - 1]], L = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (t === 'roi') {
@@ -495,7 +528,8 @@
       if (t === 'area' && d.length > 2) S.area = d.slice();
     }
     setTool(t);
-    if ((t === 'roi' || t === 'mask') && S.raw.some(Boolean)) say('Select Analyze to apply the new region or mask.');
+    if (t === 'roi' && S.raw.some(Boolean)) say('Select Analyze to apply the new region.');
+    if (t === 'mask') say('Mask ' + S.masks.length + ' is set.' + (S.raw.some(Boolean) ? ' Vectors inside are excluded. A new analysis also refines the vectors along its edge.' : ''));
     refresh();
   }
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left - S.view.x) / S.view.s - 0.5, (e.clientY - r.top - S.view.y) / S.view.s - 0.5]; };
@@ -504,7 +538,7 @@
     if (!S.size || e.button) return;
     const p = at(e);
     if (!S.tool) { if (e.pointerType === 'touch' && S.view.fit) return; drag = { x: e.clientX, y: e.clientY, vx: S.view.x, vy: S.view.y }; canvas.setPointerCapture(e.pointerId); return; }
-    if (isPoly(S.tool)) { const q = S.draft[S.draft.length - 1]; if (!q || Math.hypot(q[0] - p[0], q[1] - p[1]) * S.view.s > 3) S.draft.push(p); draw(); return; }
+    if (isPoly(S.tool)) { if (nearStart(p)) return finishTool(); const q = S.draft[S.draft.length - 1]; if (!q || Math.hypot(q[0] - p[0], q[1] - p[1]) * S.view.s > 5) S.draft.push(p); polyHint(); draw(); return; }
     if (S.tool === 'origin') { S.origin = p.map(q => +q.toFixed(1)); setTool('origin'); return refresh(); }
     if (S.tool === 'delete') {
       if (!shown || $('mean').checked) return say('Select a single analyzed pair before deleting vectors.', true);
@@ -526,7 +560,11 @@
   canvas.addEventListener('pointercancel', () => { drag = null; S.draft = []; draw(); });
   canvas.addEventListener('pointerleave', () => probe([-1e9, -1e9]));
   canvas.addEventListener('dblclick', () => { if (isPoly(S.tool)) finishTool(); });
-  addEventListener('keydown', e => { if (S.tool && e.key === 'Escape') setTool(S.tool); if (isPoly(S.tool) && e.key === 'Enter' && e.target === canvas) finishTool(); });
+  canvas.addEventListener('contextmenu', e => { if (isPoly(S.tool)) { e.preventDefault(); finishTool(); } });
+  addEventListener('keydown', e => { if (S.tool && e.key === 'Escape') setTool(S.tool); if (isPoly(S.tool) && !/INPUT|SELECT/.test(e.target.tagName)) {
+      if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); finishTool(); }
+      if (e.key === 'Backspace') { e.preventDefault(); undoPoint(); }
+    } });
   function zoom(f, cx, cy) {
     const r = canvas.getBoundingClientRect(), v = S.view; cx ??= r.width / 2; cy ??= r.height / 2;
     const s = Math.min(40, Math.max(0.05, v.s * f)); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; v.fit = false; draw();
@@ -739,13 +777,14 @@
   $('sequence').addEventListener('change', resetResults);
   $('pair').oninput = e => { S.pair = +e.target.value; refresh(); };
   document.querySelectorAll('[data-tool]').forEach(b => { b.setAttribute('aria-pressed', false); b.onclick = () => { if (S.size) setTool(b.dataset.tool); }; });
-  $('hintCancel').onclick = () => setTool(S.tool); $('hintDone').onclick = () => finishTool();
+  $('hintCancel').onclick = () => setTool(S.tool); $('hintDone').onclick = () => finishTool(); $('hintUndo').onclick = undoPoint;
   $('roiClear').onclick = () => { S.roi = null; refresh(); };
-  $('maskUndo').onclick = () => { S.masks.pop(); refresh(); };
+  const maskRemoved = () => { S.valid.clear(); if (S.raw.some(Boolean)) say('Select Analyze to calculate the vectors in the uncovered region.'); refresh(); };
+  $('maskUndo').onclick = () => { S.masks.pop(); maskRemoved(); };
   $('originClear').onclick = () => { S.origin = null; refresh(); };
   $('deleteUndo').onclick = () => { S.deleted.get(S.pair).pop(); S.valid.delete(S.pair); refresh(); };
   
-  $('maskClear').onclick = () => { S.masks = []; refresh(); };
+  $('maskClear').onclick = () => { S.masks = []; maskRemoved(); };
   $('lineClear').onclick = () => { S.line = null; refresh(); };
   $('areaClear').onclick = () => { S.area = null; refresh(); };
   $('clearAll').onclick = resetResults;
