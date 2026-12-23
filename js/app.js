@@ -21,22 +21,22 @@
     stdV: ['Standard deviation of v', 'm/s', 'px/frame', false],
     tke: ['Turbulent kinetic energy', 'm²/s²', 'px²/frame²', false]
   };
-  $('quantity').append(new Option('Image only', ''), ...Object.entries(Q).map(([k, q]) => new Option(q[0], k)));
+  $('quantity').append(...Object.entries(Q).map(([k, q]) => new Option(q[0], k)));
   $('quantity').value = 'speed';
   const S = {
     frames: [], get: null, size: null, pair: 0, raw: [], valid: new Map(), deleted: new Map(),
-    masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null,
+    masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null, rect: null, region: null,
     view: { s: 1, x: 0, y: 0, fit: true }, tool: null, draft: [], hover: null, busy: null, background: null, epoch: 0
   };
 
   /* ---------- Settings ---------- */
 
-  const transient = new Set(['example', 'list', 'pair', 'mean', 'distance']);
+  const transient = new Set(['example', 'list', 'pair', 'mean', 'distance', 'uMin', 'uMax', 'vMin', 'vMax']);
   const saved = [...$('side').elements].filter(e => e.id && /INPUT|SELECT/.test(e.tagName) && e.type !== 'file' && !transient.has(e.id));
   const KEY = 'browser-piv-settings';
   const readSettings = () => ({
     version: 1, fields: Object.fromEntries(saved.map(e => [e.id, e.type === 'checkbox' ? e.checked : e.value])),
-    roi: S.roi, masks: S.masks, origin: S.origin
+    roi: S.roi, masks: S.masks, origin: S.origin, limits: { unit: 'px/frame, v downward', rectangle: S.rect, region: S.region }
   });
   function applyFields(fields) {
     if (fields && fields.w1 && !fields.passes) { // settings of an earlier version, where unused passes were 0
@@ -46,11 +46,11 @@
     for (const e of saved) {
       const v = fields && fields[e.id];
       if (e.type === 'checkbox') { if (typeof v === 'boolean') e.checked = v; }
-      else if (typeof v === 'string') { const old = e.value; e.value = v; if (e.tagName === 'SELECT' && e.value !== v) e.value = old; }
+      else if (typeof v === 'string') { const old = e.value; e.value = v; if (e.tagName === 'SELECT' && e.selectedIndex < 0) e.value = old; }
     }
   }
   // Calibration belongs to one experiment, so it is not carried over to the next visit
-  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'uMin', 'uMax', 'vMin', 'vMax', 'useLimits', 'cMin', 'cMax', 'subU', 'subV', 'streams']);
+  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'subU', 'subV', 'streams']);
   const remember = () => {
     try { const f = readSettings().fields; for (const k of perExperiment) delete f[k]; localStorage.setItem(KEY, JSON.stringify(f)); } catch { /* storage unavailable */ }
   };
@@ -95,17 +95,13 @@
   }
   const unit = k => Q[k][calibration().on ? 1 : 2];
   function validationSettings(pair) {
-    const c = calibration(), k = c.scale / c.dt, o = {
-      medianThreshold: $('useMedian').checked ? num('median') || 0 : 0, stdThreshold: $('useStd').checked ? num('std') || 0 : 0,
+    const o = {
+      medianRadius: +$('medianSize').value, medianThreshold: $('useMedian').checked ? num('median') || 0 : 0, stdThreshold: $('useStd').checked ? num('std') || 0 : 0,
       minCorrelation: $('useCorr').checked ? num('minCorr') || 0 : 0, secondPeak: $('secondPeak').checked,
-      interpolate: $('interpolate').checked, smooth: $('useSmooth').checked ? num('smooth') || 0 : 0, manual: S.deleted.get(pair) || []
+      interpolate: $('interpolate').checked, fillSize: $('fill').value === 'near' ? Math.floor(clampInt('fillSize', 3, 51, 5) / 2) * 2 + 1 : 0, smooth: $('useSmooth').checked ? num('smooth') || 0 : 0, manual: S.deleted.get(pair) || []
     };
-    if ($('useLimits').checked) {
-      const lim = (id, inf) => { const v = num(id); return v === null ? inf : v / k; };
-      let v0 = lim('vMin', -Infinity), v1 = lim('vMax', Infinity);
-      if (c.yUp) [v0, v1] = [-v1, -v0];
-      o.limits = [lim('uMin', -Infinity), lim('uMax', Infinity), v0, v1];
-    }
+    if (S.rect) o.limits = S.rect.map((q, i) => q ?? (i % 2 ? Infinity : -Infinity));
+    if (S.region) o.region = S.region;
     return o;
   }
 
@@ -126,7 +122,7 @@
     const get = Images.cached(frames), first = await get(0);
     S.epoch++;
     S.frames = frames; S.get = get; S.size = { w: first.w, h: first.h };
-    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = null; S.masks = []; $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; }
+    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; }
     S.view.fit = true;
     resetResults();
     say('');
@@ -274,7 +270,7 @@
     const c = calibration(), k = c.scale / c.dt, su = (num('subU') || 0) / k, sv = (c.yUp ? -1 : 1) * (num('subV') || 0) / k;
     const g2 = su || sv ? { ...f, u: f.u.map(q => q - su), v: f.v.map(q => q - sv) } : f, d = PIV.derive(g2, c);
     if (f.varU) { d.stdU = f.varU.map(q => Math.sqrt(q) * k); d.stdV = f.varV.map(q => Math.sqrt(q) * k); d.tke = f.varU.map((q, i) => 0.5 * (q + f.varV[i]) * k * k); }
-    return Object.assign(d, { px: f.x, py: f.y, pu: g2.u, pv: g2.v });
+    return Object.assign(d, { px: f.x, py: f.y, pu: g2.u, pv: g2.v, fu: f.u, fv: f.v });
   }
   let shown = null; // derived quantities of the current view
   function update() {
@@ -290,12 +286,25 @@
   function refresh() {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(async () => { queued = false; try { update(); texts(); await loadBackdrop(); draw(); charts(); extracts(); } catch (e) { fail(e); } });
+    requestAnimationFrame(async () => { queued = false; try { update(); texts(); await loadBackdrop(); draw(); charts(); extracts(); plotDraw(); } catch (e) { fail(e); } });
   }
 
   const fmt = v => v === null || v !== v ? '–' : v === 0 ? '0' : Math.abs(v) >= 1e5 || Math.abs(v) < 1e-3 ? v.toExponential(2) : String(+v.toPrecision(4));
 
   const tick = v => { const a = Math.abs(v); return a && (a >= 1e5 || a < 1e-3) ? v.toExponential(1) : String(+v.toPrecision(3)); };
+
+  /* The rectangle is stored in px/frame with v downward. Fields and plot use the displayed units and axes. */
+  const velocityScale = () => { const c = calibration(), k = c.scale / c.dt; return [k, c.yUp ? -k : k]; };
+  function displayRect() {
+    if (!S.rect) return [null, null, null, null];
+    const [ku, kv] = velocityScale(), m = (v, k) => v === null ? null : v * k, [a, b, c, d] = S.rect;
+    return kv < 0 ? [m(a, ku), m(b, ku), m(d, kv), m(c, kv)] : [m(a, ku), m(b, ku), m(c, kv), m(d, kv)];
+  }
+  function setRect([a, b, c, d]) {
+    const [ku, kv] = velocityScale(), m = (v, k) => v === null ? null : v / k, order = (p, q) => p !== null && q !== null && p > q ? [q, p] : [p, q];
+    [a, b] = order(a, b); [c, d] = order(c, d);
+    S.rect = [a, b, c, d].every(q => q === null) ? null : kv < 0 ? [m(a, ku), m(b, ku), m(d, kv), m(c, kv)] : [m(a, ku), m(b, ku), m(c, kv), m(d, kv)];
+  }
 
   function texts() {
     const n = pairCount();
@@ -314,7 +323,14 @@
     $('stepText').textContent = 'Vector spacing of the result: ' + (l.length > 1 ? l[l.length - 1] / 2 : num('step1')) + ' px.';
     $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'Region inactive. The full image is analyzed.';
     $('calText').textContent = c.on ? 'Scale: ' + fmt(c.scale * 1e6) + ' µm/px. One px/frame equals ' + fmt(c.scale / c.dt) + ' m/s.' : 'Results are in pixels per frame until distance and time step are given.';
-    $('limText').textContent = 'Limits of u and v (' + unit('u') + ')';
+    $('limText').textContent = 'Limits (' + unit('u') + ')';
+    const lim = displayRect();
+    ['uMin', 'uMax', 'vMin', 'vMax'].forEach((id, i) => { if (document.activeElement !== $(id)) $(id).value = lim[i] === null ? '' : +lim[i].toPrecision(5); });
+    $('limState').textContent = S.rect || S.region ? 'Limit active: ' + [S.rect && 'rectangle', S.region && 'freehand region'].filter(Boolean).join(' and ') + '.' : 'Limit inactive.';
+    $('limClear').disabled = !(S.rect || S.region);
+    $('fillSize').disabled = $('fill').value !== 'near' || !$('interpolate').checked; $('fill').disabled = !$('interpolate').checked;
+    for (const id of ['limRect', 'limFree', 'limAuto']) $(id).disabled = !S.raw.some(Boolean);
+    $('histDraw').disabled = $('scatDraw').disabled = !shown;
     $('maskUndo').disabled = $('maskClear').disabled = !S.masks.length; $('areaClear').disabled = !S.area; $('lineClear').disabled = !S.line; $('roiClear').disabled = !S.roi; $('originClear').disabled = !S.origin;
     $('deleteUndo').disabled = !(S.deleted.get(S.pair) || []).length;
     for (const id of ['saveCsv', 'savePng', 'saveTec', 'saveVtk', 'meanU', 'meanV']) $(id).disabled = !shown;
@@ -360,6 +376,7 @@
   }));
   const mapOf = k => $('cmap').value !== 'auto' ? lut[$('cmap').value] : lut[k === 'angle' ? 'cyc' : Q[k][3] ? 'div' : 'seq'];
 
+  const mapOn = () => /both|contour/.test($('plotType').value);
   function range(k) {
     let lo = num('cMin'), hi = num('cMax');
     if (k === 'angle') return [-180, 180];
@@ -372,7 +389,7 @@
 
   /* Draws the scene. t: { s, x, y } maps image pixels to device-independent canvas pixels. */
   function scene(c, t, px) {
-    const X = x => x * t.s + t.x, Y = y => y * t.s + t.y, { w, h } = S.size, k = $('quantity').value;
+    const X = x => x * t.s + t.x, Y = y => y * t.s + t.y, { w, h } = S.size, k = mapOn() ? $('quantity').value : '';
     c.imageSmoothingEnabled = t.s < 3;
     if (backdrop) c.drawImage(backdrop, t.x, t.y, w * t.s, h * t.s);
     if (shown && k) {
@@ -390,21 +407,46 @@
       c.drawImage(o, X(shown.px[0] - step / 2 + 0.5), Y(shown.py[0] - step / 2 + 0.5), shown.w * step * t.s, shown.h * step * t.s);
       c.globalAlpha = 1;
     }
-    if (shown && $('vectors').checked) {
+    if (shown && k && k !== 'angle' && $('lines').checked) {
+      const [lo, hi] = range(k), n = clampInt('levels', 2, 50, 10), f = shown[k], w1 = shown.w;
+      c.beginPath();
+      for (let q = 1; q < n; q++) {
+        const L = lo + (hi - lo) * q / n;
+        for (let y = 0; y < shown.h - 1; y++) for (let x = 0; x < w1 - 1; x++) {
+          const i = y * w1 + x, z = [f[i], f[i + 1], f[i + w1 + 1], f[i + w1]], p = [];
+          if (z.some(v => v !== v)) continue;
+          // Crossings on the four cell edges, joined in pairs
+          for (let e = 0; e < 4; e++) {
+            const a = z[e], b = z[(e + 1) % 4];
+            if ((a > L) === (b > L)) continue;
+            const t = (L - a) / (b - a), P = [[0, 0], [1, 0], [1, 1], [0, 1]], s0 = P[e], s1 = P[(e + 1) % 4];
+            p.push([x + s0[0] + (s1[0] - s0[0]) * t, y + s0[1] + (s1[1] - s0[1]) * t]);
+          }
+          const st = shown.px[1] - shown.px[0];
+          for (let e = 0; e + 1 < p.length; e += 2) {
+            c.moveTo(X(shown.px[0] + p[e][0] * st + 0.5), Y(shown.py[0] + p[e][1] * st + 0.5));
+            c.lineTo(X(shown.px[0] + p[e + 1][0] * st + 0.5), Y(shown.py[0] + p[e + 1][1] * st + 0.5));
+          }
+        }
+      }
+      c.strokeStyle = $('colLines').value; c.lineWidth = px; c.stroke();
+    }
+    if (shown && /both|vectors/.test($('plotType').value)) {
       const step = shown.w > 1 ? shown.px[1] - shown.px[0] : 16;
       const every = num('every') || Math.max(1, Math.ceil(13 * px / (step * t.s)));
       const ref = PIV.percentile(Float64Array.from(shown.pu, (u, i) => Math.hypot(u, shown.pv[i])), 0.95) || 1;
+      const wide = Math.min(10, Math.max(0.25, num('vWidth') ?? 1)) * 1.1 * px;
       const len = every * step * t.s / ref * 0.95 * (num('vScale') || 1);
       for (const [types, color] of [[[1, 3], $('colValid').value], [[2], $('colInter').value]]) {
         c.beginPath();
         for (let y = every >> 1; y < shown.h; y += every) for (let x = every >> 1; x < shown.w; x += every) {
           const i = y * shown.w + x, u = shown.pu[i] * len, v = shown.pv[i] * len;
           if (u !== u || !types.includes(shown.type[i])) continue;
-          const x0 = X(shown.px[x] + 0.5), y0 = Y(shown.py[y] + 0.5), L = Math.hypot(u, v), a = Math.atan2(v, u), hd = Math.min(L * 0.4, 5 * px);
+          const x0 = X(shown.px[x] + 0.5), y0 = Y(shown.py[y] + 0.5), L = Math.hypot(u, v), a = Math.atan2(v, u), hd = Math.min(L * 0.45, 4 * px + 2 * wide);
           c.moveTo(x0, y0); c.lineTo(x0 + u, y0 + v);
           if (L > 2 * px) for (const e of [2.6, -2.6]) { c.moveTo(x0 + u, y0 + v); c.lineTo(x0 + u + hd * Math.cos(a + e), y0 + v + hd * Math.sin(a + e)); }
         }
-        c.strokeStyle = color; c.lineWidth = 1.1 * px; c.stroke();
+        c.strokeStyle = color; c.lineWidth = wide; c.lineCap = c.lineJoin = 'round'; c.stroke(); c.lineCap = 'butt'; c.lineJoin = 'miter';
       }
     }
     if (shown && $('streams').checked) {
@@ -455,14 +497,14 @@
   }
   function colorbar(c, x, y, w, h, px, ink) {
     const k = $('quantity').value;
-    if (!shown || !k) return;
+    if (!shown || !mapOn()) return;
     const [lo, hi] = range(k), m = mapOf(k);
     for (let i = 0; i < 256; i++) { c.fillStyle = 'rgb(' + m[i] + ')'; c.fillRect(x, y + h * (1 - (i + 1) / 256), w, h / 256 + 1); }
     c.strokeStyle = ink; c.lineWidth = px; c.strokeRect(x, y, w, h);
     c.fillStyle = ink; c.font = 13 * px + 'px Inter, system-ui, sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left';
     for (let i = 0; i <= 4; i++) c.fillText(tick(lo + (hi - lo) * i / 4), x + w + 6 * px, y + h * (1 - i / 4));
   }
-  const barTitle = () => { const k = $('quantity').value; return k ? Q[k][0] + (unit(k) ? ' (' + unit(k) + ')' : '') : ''; };
+  const barTitle = () => { const k = mapOn() ? $('quantity').value : ''; return k ? Q[k][0] + (unit(k) ? ' (' + unit(k) + ')' : '') : ''; };
 
   function draw() {
     const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -471,7 +513,7 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = '#050806'; g.fillRect(0, 0, r.width, r.height);
     if (!S.size || !S.frames.length) return;
-    const bar = shown && $('quantity').value ? 112 : 0, v = S.view;
+    const bar = shown && mapOn() ? 112 : 0, v = S.view;
     if (v.fit) { v.s = Math.min((r.width - bar) / S.size.w, r.height / S.size.h); v.x = (r.width - bar - S.size.w * v.s) / 2; v.y = (r.height - S.size.h * v.s) / 2; }
     g.save(); g.beginPath(); g.rect(0, 0, r.width - bar, r.height); g.clip();
     const { X, Y, path } = scene(g, v, 1);
@@ -650,9 +692,7 @@
     let n = 0, sum = 0, circ = 0, max = -Infinity, min = Infinity;
     for (let j = 0; j < shown.h; j++) for (let i = 0; i < shown.w; i++) {
       const x = shown.px[i], y = shown.py[j], v = shown[k][j * shown.w + i];
-      let inside = false;
-      for (let a = 0, b = P.length - 1; a < P.length; b = a++) if ((P[a][1] > y) !== (P[b][1] > y) && x < (P[b][0] - P[a][0]) * (y - P[a][1]) / (P[b][1] - P[a][1]) + P[a][0]) inside = !inside;
-      if (!inside || v !== v) continue;
+      if (!PIV.inPolygon(P, x, y) || v !== v) continue;
       n++; sum += v; circ += shown.vorticity[j * shown.w + i] || 0; max = Math.max(max, v); min = Math.min(min, v);
     }
     let area = 0;
@@ -662,22 +702,11 @@
       ['Area', cal ? fmt(area * 1e6) + ' mm²' : fmt(area) + ' px²'], ['Circulation', fmt(circ * st * st) + (cal ? ' m²/s' : ' px²/frame')]]);
   }
   function charts() {
-    const h = $('hist'), p = $('prof'), k = $('quantity').value || 'speed', u = unit(k), label = Q[k][0] + (u ? ' (' + u + ')' : '');
-    h.replaceChildren(); p.replaceChildren();
-    $('histTitle').textContent = 'Histogram: ' + Q[k][0]; $('profNote').textContent = label;
-    stats();
-    if (!h.clientWidth && !p.clientWidth) return;
-    if (!shown) { empty(h, 'No analysis yet.'); empty(p, 'No analysis yet.'); return; }
-    const val = Array.from(shown[k]).filter((v, i) => v === v && (shown.type[i] === 1 || shown.type[i] === 3));
-    if (val.length > 1) {
-      let lo = PIV.percentile(val, 0.001), hi = PIV.percentile(val, 0.999);
-      if (!(hi > lo)) { lo -= 0.5; hi += 0.5; }
-      const bins = 48, c = new Array(bins).fill(0);
-      for (const v of val) if (v >= lo && v <= hi) c[Math.min(bins - 1, Math.floor((v - lo) / (hi - lo) * bins))]++;
-      const m = Math.max(...c) / val.length * 100, A = axes(h, [lo, hi], [0, m * 1.05], label);
-      c.forEach((n, i) => { const x0 = A.x(lo + (hi - lo) * i / bins), x1 = A.x(lo + (hi - lo) * (i + 1) / bins), y = A.y(n / val.length * 100); h.append(el('rect', { x: x0, y, width: Math.max(0.5, x1 - x0 - 1), height: A.base - y, fill: '#00a645' })); });
-      h.append(el('text', { x: 56, y: 16 }, '% of vectors'));
-    }
+    const p = $('prof'), k = $('quantity').value || 'speed', u = unit(k);
+    p.replaceChildren(); stats();
+    $('profNote').textContent = Q[k][0] + (u ? ' (' + u + ')' : '');
+    if (!p.clientWidth) return;
+    if (!shown) return empty(p, 'No analysis yet.');
     const q = profile();
     if (!q) return empty(p, 'No poly-line drawn yet.');
     const cal = calibration().on, d = q.map(e => [e.s * (cal ? 1000 : 1), e.at(k)]), ok = d.filter(e => e[1] === e[1]);
@@ -691,16 +720,149 @@
     p.append(el('path', { d: path, fill: 'none', stroke: '#00a645', 'stroke-width': 2 }));
   }
   function stats() {
-    const dl = $('stats'); dl.replaceChildren();
-    const add = (a, b) => dl.append(Object.assign(document.createElement('dt'), { textContent: a }), Object.assign(document.createElement('dd'), { textContent: b }));
-    if (S.size) add('Image size', S.size.w + ' x ' + S.size.h + ' px');
-    if (!shown) return;
+    if (!shown) return fill('stats', [['Vectors', 'N/A']]);
     const c = [0, 0, 0, 0]; shown.type.forEach(t => c[t]++);
-    const n = c[1] + c[2] + c[3], m = k => fmt(PIV.meanStd(shown[k]).mean) + ' ' + unit(k), max = shown.speed.reduce((a, b) => b > a ? b : a, 0);
-    add('Vectors', n.toLocaleString('en-US')); add('Grid', shown.w + ' x ' + shown.h);
-    if (!$('mean').checked) { add('Valid', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %'); }
-    add('Mean u', m('u')); add('Mean v', m('v')); add('Mean magnitude', m('speed')); add('Maximum magnitude', fmt(max) + ' ' + unit('speed'));
+    const n = c[1] + c[2] + c[3], un = unit('u'), U = PIV.meanStd(shown.u), V = PIV.meanStd(shown.v), M = PIV.meanStd(shown.speed);
+    const ext = (a, f, s) => { let m = s; for (const q of a) if (q === q) m = f(m, q); return isFinite(m) ? fmt(m) + ' ' + un : 'N/A'; };
+    fill('stats', [
+      ['Mean u', fmt(U.mean) + ' ± ' + fmt(U.std) + ' ' + un], ['Mean v', fmt(V.mean) + ' ± ' + fmt(V.std) + ' ' + un],
+      ['Max u', ext(shown.u, Math.max, -Infinity)], ['Min u', ext(shown.u, Math.min, Infinity)], ['Max v', ext(shown.v, Math.max, -Infinity)], ['Min v', ext(shown.v, Math.min, Infinity)],
+      ['Mean magnitude', fmt(M.mean) + ' ± ' + fmt(M.std) + ' ' + un], ['Max magnitude', ext(shown.speed, Math.max, -Infinity)],
+      ['Vectors', n.toLocaleString('en-US') + ' (' + shown.w + ' x ' + shown.h + ')'],
+      ...($('mean').checked ? [] : [['Valid', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %']])]);
   }
+
+  /* ---------- Plot window: velocity limits, histogram, scatter plot ---------- */
+
+  const W = { kind: null, mode: 'rect', zoom: 1, draft: null, ax: null, data: null };
+  const plot = $('plot'), pc = plot.getContext('2d');
+  function plotOpen(kind, mode) {
+    if (S.tool) setTool(S.tool);
+    W.kind = kind; W.mode = mode || W.mode; W.zoom = 1; W.draft = null;
+    $('plotWin').hidden = false;
+    plotDraw();
+  }
+  function plotClose() { W.kind = W.draft = null; $('plotWin').hidden = true; }
+
+  /* Unfiltered displacements of the current frame or of all analyzed frames. */
+  function limitData() {
+    const list = $('limAll').checked ? donePairs() : S.raw[S.pair] ? [S.pair] : [], u = [], v = [];
+    for (const p of list) { const f = masked(S.raw[p]); for (let i = 0; i < f.u.length; i++) if (f.type[i] && f.u[i] === f.u[i]) { u.push(f.u[i]); v.push(f.v[i]); } }
+    return [u, v];
+  }
+  function plotAxes(xr, yr, xl, yl) {
+    const r = plot.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, w = r.width, h = r.height, L = 78, R = 18, T = 14, B = 52;
+    plot.width = Math.round(w * dpr); plot.height = Math.round(h * dpr);
+    pc.setTransform(dpr, 0, 0, dpr, 0, 0); pc.fillStyle = '#fff'; pc.fillRect(0, 0, w, h);
+    const x = v => L + (v - xr[0]) / (xr[1] - xr[0]) * (w - L - R), y = v => h - B - (v - yr[0]) / (yr[1] - yr[0]) * (h - T - B);
+    pc.font = '14px Inter, system-ui, sans-serif'; pc.strokeStyle = '#d9dedb'; pc.fillStyle = '#111'; pc.lineWidth = 1; pc.textBaseline = 'middle';
+    pc.textAlign = 'center';
+    for (const v of ticks(xr[0], xr[1], Math.max(2, Math.floor(w / 110)))) { pc.beginPath(); pc.moveTo(x(v), T); pc.lineTo(x(v), h - B); pc.stroke(); pc.fillText(fmt(v), x(v), h - B + 15); }
+    pc.textAlign = 'right';
+    for (const v of ticks(yr[0], yr[1], Math.max(2, Math.floor(h / 70)))) { pc.beginPath(); pc.moveTo(L, y(v)); pc.lineTo(w - R, y(v)); pc.stroke(); pc.fillText(fmt(v), L - 7, y(v)); }
+    pc.textAlign = 'center'; pc.fillText(xl, (L + w - R) / 2, h - 13);
+    pc.save(); pc.translate(15, (T + h - B) / 2); pc.rotate(-Math.PI / 2); pc.fillText(yl, 0, 0); pc.restore();
+    pc.strokeStyle = '#111'; pc.strokeRect(L, T, w - L - R, h - T - B);
+    W.ax = { x, y, L, T, w: w - L - R, h: h - T - B, inv: (px, py) => [xr[0] + (px - L) / (w - L - R) * (xr[1] - xr[0]), yr[0] + (h - B - py) / (h - T - B) * (yr[1] - yr[0])] };
+    pc.save(); pc.beginPath(); pc.rect(L, T, w - L - R, h - T - B); pc.clip();
+    return W.ax;
+  }
+  const span = a => { let lo = Infinity, hi = -Infinity; for (const v of a) if (v === v) { if (v < lo) lo = v; if (v > hi) hi = v; } if (!(hi > lo)) { lo = (isFinite(lo) ? lo : 0) - 0.5; hi = lo + 1; } const m = (hi - lo) * 0.04; return [lo - m, hi + m]; };
+  function points(us, vs, A, color) {
+    pc.fillStyle = color;
+    const st = Math.max(1, Math.ceil(us.length / 200000)), d = us.length > 20000 ? 1.5 : 2.4;
+    for (let i = 0; i < us.length; i += st) pc.fillRect(A.x(us[i]) - d / 2, A.y(vs[i]) - d / 2, d, d);
+  }
+  const FREQ = { u: 'u velocity', v: 'v velocity', speed: 'Velocity magnitude', sub: 'Sub-pixel displacement', shown: '' };
+
+  function plotDraw() {
+    if (!W.kind) return;
+    const isLim = W.kind === 'limits', un = unit('u');
+    document.querySelectorAll('.limOnly').forEach(e => { e.hidden = !isLim; });
+    $('winRect').setAttribute('aria-pressed', W.mode === 'rect'); $('winFree').setAttribute('aria-pressed', W.mode === 'free');
+    plot.style.cursor = isLim ? 'crosshair' : 'default';
+    W.data = null;
+    if (isLim) {
+      $('plotTitle').textContent = 'Velocity limits';
+      const [ku, kv] = velocityScale(), [pu, pv] = limitData();
+      if (!pu.length) { $('plotNote').textContent = 'This frame has no analysis yet.'; plotAxes([0, 1], [0, 1], 'u', 'v'); return pc.restore(); }
+      let xr = span(pu.map(q => q * ku)), yr = span(pv.map(q => q * kv));
+      if (W.zoom > 1) {
+        const mid = (a, k) => PIV.percentile(a, 0.5) * k, z = (r, m) => { const hw = (r[1] - r[0]) / 2 / W.zoom; return [m - hw, m + hw]; };
+        xr = z(xr, mid(pu, ku)); yr = z(yr, mid(pv, kv));
+      }
+      const A = plotAxes(xr, yr, 'u (' + un + ')', 'v (' + un + ')'), R = S.rect && S.rect.map((q, i) => q ?? (i % 2 ? Infinity : -Infinity));
+      const good = [[], []], bad = [[], []];
+      W.data = [['u [' + un + ']', 'v [' + un + ']', 'inside']];
+      for (let i = 0; i < pu.length; i++) {
+        const ok = !(R && (pu[i] < R[0] || pu[i] > R[1] || pv[i] < R[2] || pv[i] > R[3])) && !(S.region && !PIV.inPolygon(S.region, pu[i], pv[i])), t = ok ? good : bad;
+        t[0].push(pu[i] * ku); t[1].push(pv[i] * kv);
+        W.data.push([n7(pu[i] * ku), n7(pv[i] * kv), ok ? 1 : 0]);
+      }
+      points(bad[0], bad[1], A, '#d9480f'); points(good[0], good[1], A, '#00853a');
+      const shape = (P, dash) => { pc.beginPath(); P.forEach(q => pc.lineTo(A.x(q[0]), A.y(q[1]))); pc.closePath(); pc.setLineDash(dash); pc.strokeStyle = '#0b3d91'; pc.lineWidth = 2; pc.stroke(); pc.fillStyle = '#0b3d9112'; pc.fill(); pc.setLineDash([]); };
+      if (S.rect) { const [a, b, c, d] = displayRect().map((q, i) => q ?? (i < 2 ? xr : yr)[i % 2]); shape([[a, c], [b, c], [b, d], [a, d]], []); }
+      if (S.region) shape(S.region.map(q => [q[0] * ku, q[1] * kv]), []);
+      if (W.draft && W.draft.length > 1) shape(W.mode === 'rect' ? [W.draft[0], [W.draft[1][0], W.draft[0][1]], W.draft[1], [W.draft[0][0], W.draft[1][1]]] : W.draft, [6, 4]);
+      pc.restore();
+      $('plotNote').textContent = (S.rect || S.region ? (100 * good[0].length / pu.length).toFixed(1) + ' % of the vectors are inside the limits. ' : '') +
+        (W.mode === 'rect' ? 'Drag a rectangle around the valid velocities.' : 'Drag a freehand outline around the valid velocities.');
+      return;
+    }
+    if (!shown) { plotAxes([0, 1], [0, 1], '', ''); pc.restore(); $('plotNote').textContent = 'This frame has no analysis yet.'; return; }
+    const use = a => Array.from(a).filter((v, i) => v === v && shown.type[i]);
+    $('plotNote').textContent = $('mean').checked ? 'Time average' : 'Frame ' + (S.pair + 1);
+    if (W.kind === 'scatter') {
+      $('plotTitle').textContent = 'Scatter plot u and v';
+      const x = use(shown.u), y = use(shown.v), A = plotAxes(span(x), span(y), 'u (' + un + ')', 'v (' + un + ')');
+      points(x, y, A, '#c92a2a'); pc.restore();
+      W.data = [['u [' + un + ']', 'v [' + un + ']'], ...x.map((v, i) => [n7(v), n7(y[i])])];
+      return;
+    }
+    const s = $('histSel').value, q = $('quantity').value || 'speed', key = s === 'shown' ? q : s, name = s === 'shown' ? Q[q][0] : FREQ[s];
+    const val = s === 'sub' ? [...use(shown.fu), ...use(shown.fv)].map(v => Math.abs(v) % 1) : use(shown[key]), uq = s === 'sub' ? 'px' : unit(key), bins = clampInt('bins', 2, 1000, 100);
+    let [lo, hi] = s === 'sub' ? [0, 1] : [Infinity, -Infinity];
+    if (s !== 'sub') { for (const v of val) { if (v < lo) lo = v; if (v > hi) hi = v; } if (!(hi > lo)) { lo = (val[0] || 0) - 0.5; hi = lo + 1; } }
+    const count = new Array(bins).fill(0);
+    for (const v of val) count[Math.min(bins - 1, Math.floor((v - lo) / (hi - lo) * bins))]++;
+    $('plotTitle').textContent = 'Histogram: ' + name;
+    const label = name + (uq ? ' (' + uq + ')' : ''), A = plotAxes([lo, hi], [0, Math.max(1, ...count) * 1.05], label, 'Frequency');
+    pc.fillStyle = '#00853a';
+    count.forEach((n, i) => { const x0 = A.x(lo + (hi - lo) * i / bins), x1 = A.x(lo + (hi - lo) * (i + 1) / bins), y = A.y(n); pc.fillRect(x0, y, Math.max(1, x1 - x0 - (x1 - x0 > 4 ? 1 : 0)), A.T + A.h - y); });
+    pc.restore();
+    W.data = [['bin center' + (uq ? ' [' + uq + ']' : ''), 'frequency'], ...count.map((n, i) => [n7(lo + (hi - lo) * (i + 0.5) / bins), n])];
+  }
+  const limitsChanged = () => { S.valid.clear(); refresh(); };
+  const plotAt = e => { const r = plot.getBoundingClientRect(), A = W.ax; return A.inv(Math.min(A.L + A.w, Math.max(A.L, e.clientX - r.left)), Math.min(A.T + A.h, Math.max(A.T, e.clientY - r.top))); };
+  let plotting = false;
+  plot.addEventListener('pointerdown', e => { if (W.kind !== 'limits' || e.button) return; plot.setPointerCapture(e.pointerId); plotting = true; W.draft = [plotAt(e)]; });
+  plot.addEventListener('pointermove', e => { if (!plotting) return; const p = plotAt(e); if (W.mode === 'rect') W.draft[1] = p; else W.draft.push(p); plotDraw(); });
+  plot.addEventListener('pointercancel', () => { plotting = false; W.draft = null; plotDraw(); });
+  plot.addEventListener('pointerup', () => {
+    if (!plotting) return;
+    plotting = false;
+    const d = W.draft, A = W.ax; W.draft = null;
+    const wide = Math.max(...d.map(p => A.x(p[0]))) - Math.min(...d.map(p => A.x(p[0]))), high = Math.max(...d.map(p => A.y(p[1]))) - Math.min(...d.map(p => A.y(p[1])));
+    if (wide < 4 || high < 4) return plotDraw();
+    if (W.mode === 'rect') setRect([d[0][0], d[1][0], d[0][1], d[1][1]]);
+    else { const [ku, kv] = velocityScale(), st = Math.max(1, Math.floor(d.length / 200)); S.region = d.filter((_, i) => i % st === 0).map(p => [p[0] / ku, p[1] / kv]); }
+    limitsChanged();
+  });
+  plot.addEventListener('wheel', e => { if (W.kind !== 'limits') return; e.preventDefault(); W.zoom = Math.min(200, Math.max(1, W.zoom * Math.exp(-e.deltaY * 0.002))); plotDraw(); }, { passive: false });
+  $('winIn').onclick = () => { W.zoom = Math.min(200, W.zoom * 1.6); plotDraw(); };
+  $('winOut').onclick = () => { W.zoom = Math.max(1, W.zoom / 1.6); plotDraw(); };
+  $('winClose').onclick = plotClose;
+  $('limRect').onclick = $('winRect').onclick = () => W.kind === 'limits' ? (W.mode = 'rect', plotDraw()) : plotOpen('limits', 'rect');
+  $('limFree').onclick = $('winFree').onclick = () => W.kind === 'limits' ? (W.mode = 'free', plotDraw()) : plotOpen('limits', 'free');
+  const auto = () => { if (W.kind !== 'limits') plotOpen('limits', 'free'); const P = PIV.autoLimits(...limitData()); if (!P) return say('Automatic limits were not found.', true); S.region = P; W.mode = 'free'; limitsChanged(); };
+  $('limAuto').onclick = $('winAuto').onclick = auto;
+  $('limClear').onclick = $('winClear').onclick = () => { S.rect = S.region = null; limitsChanged(); };
+  $('limAll').onchange = plotDraw;
+  for (const id of ['uMin', 'uMax', 'vMin', 'vMax']) $(id).addEventListener('change', () => setRect(['uMin', 'uMax', 'vMin', 'vMax'].map(num)));
+  $('histDraw').onclick = () => plotOpen('hist'); $('scatDraw').onclick = () => plotOpen('scatter');
+  $('histSel').addEventListener('change', plotDraw); $('bins').addEventListener('change', plotDraw);
+  $('winPng').onclick = () => exporting(async () => save('piv_' + W.kind + '.png', await new Promise(q => plot.toBlob(q, 'image/png'))))();
+  $('winCsv').onclick = () => exporting(() => save('piv_' + W.kind + '.csv', csv(W.data)))();
 
   /* ---------- Export ---------- */
 
@@ -749,7 +911,7 @@
     return save(stem() + '_profile.csv', csv([['distance [' + L + ']', ...head().slice(2, -1)], ...profile().map(e => [n7(e.s), ...cols.map(k => n7(e.at(k)))])]));
   });
   $('savePng').onclick = exporting(async () => {
-    const z = Math.max(1, 1600 / S.size.w), px = Math.max(1, S.size.w * z / 900), pad = 16 * px, bar = $('quantity').value ? 110 * px : 0, top = 30 * px;
+    const z = Math.max(1, 1600 / S.size.w), px = Math.max(1, S.size.w * z / 900), pad = 16 * px, bar = mapOn() ? 110 * px : 0, top = 30 * px;
     const c = Object.assign(document.createElement('canvas'), { width: Math.round(S.size.w * z + 2 * pad + bar), height: Math.round(S.size.h * z + pad + top) }), q = c.getContext('2d');
     q.fillStyle = '#fff'; q.fillRect(0, 0, c.width, c.height);
     q.save(); q.beginPath(); q.rect(pad, top, S.size.w * z, S.size.h * z); q.clip();
@@ -770,6 +932,9 @@
       S.roi = Array.isArray(r) && r.length === 4 && r.every(q => Number.isInteger(q) && q >= 0) && S.size && r[0] + r[2] <= S.size.w && r[1] + r[3] <= S.size.h ? r : null;
       S.masks = Array.isArray(o.masks) ? o.masks.filter(m => Array.isArray(m) && m.length > 2 && m.every(point)) : [];
       S.origin = point(o.origin) ? o.origin : null;
+      const L = o.limits || {}, q = L.rectangle, P = L.region;
+      S.rect = Array.isArray(q) && q.length === 4 && q.every(z => z === null || Number.isFinite(z)) ? q : null;
+      S.region = Array.isArray(P) && P.length > 2 && P.every(point) ? P : null;
       remember(); resetResults(); say('Settings loaded. Select Analyze to apply them.');
     } catch (err) { fail(err instanceof SyntaxError ? new Error('This file does not contain settings of this program.') : err); }
     e.target.value = '';
@@ -809,7 +974,7 @@
   $('toggle').onclick = () => { $('toggle').setAttribute('aria-pressed', !side()); refresh(); };
   $('list').onchange = e => { const i = +e.target.value, s = $('sequence').value === 'series'; S.pair = Math.min(pairCount() - 1, s ? i : i >> 1); $('toggle').setAttribute('aria-pressed', String(s ? i > S.pair : i % 2 === 1)); refresh(); };
   $('synMake').onclick = () => { $('sequence').value = 'pairs'; openFrames(examples.synthetic()).then(() => say('Synthetic images created. Select Analyze to process them.')).catch(fail); };
-  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
+  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
 
   /* ---------- Menu bar and panels ---------- */
 
@@ -817,6 +982,7 @@
   const closeMenus = () => menus.forEach(m => { m.lastElementChild.hidden = true; m.firstElementChild.setAttribute('aria-expanded', false); });
   const openMenu = m => { closeMenus(); const u = m.lastElementChild; u.hidden = false; u.style.left = ''; m.firstElementChild.setAttribute('aria-expanded', true); const over = u.getBoundingClientRect().right - document.documentElement.clientWidth + 8; if (over > 0) u.style.left = -over + 'px'; };
   function openPanel(name) {
+    if (W.kind && name !== (W.kind === 'limits' ? 'valid' : 'stats')) plotClose();
     document.querySelectorAll('.panel').forEach(p => { p.hidden = p.dataset.panel !== name; });
     document.querySelectorAll('[data-open]').forEach(b => { if (b.dataset.open === name) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
     if (S.tool) setTool(S.tool);
@@ -828,10 +994,10 @@
   });
   document.querySelectorAll('[data-open]').forEach(b => { b.onclick = () => { closeMenus(); openPanel(b.dataset.open); }; });
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
-  addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') { closeMenus(); if (W.kind && !W.draft) plotClose(); } });
 
   const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'passes', 'w1', 'w2', 'w3', 'w4', 'step1', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
-  const displayIds = new Set(['quantity', 'vectors', 'every', 'vScale', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV']);
+  const displayIds = new Set(['quantity', 'plotType', 'lines', 'levels', 'colLines', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV', 'histSel', 'bins']);
   $('side').addEventListener('change', e => {
     const id = e.target.id;
     if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;
@@ -842,7 +1008,7 @@
     if (!displayIds.has(id)) S.valid.clear();
     remember(); refresh();
   });
-  const watch = new ResizeObserver(() => { draw(); charts(); });
+  const watch = new ResizeObserver(() => { draw(); charts(); plotDraw(); });
   watch.observe($('stage'));
 
   checkPasses(); openPanel('images'); probe([-1e9, -1e9]);

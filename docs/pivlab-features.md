@@ -10,12 +10,13 @@ Image acquisition is left out as requested.
 | Images | TIFF (8 and 16 bit, multi-page), PNG, JPEG, BMP; double frame and time series pairing |
 | Region | Rectangular region of interest, polygon masks |
 | Enhancement | Local contrast equalization, high-pass, intensity capping, noise reduction, contrast stretch, mean background subtraction |
-| Correlation | Multi-pass Fourier transform correlation with window deformation (one to four passes), linear or spline deformation, linear correlation, repeated last pass, autocorrelation suppression, both Gaussian peak fits |
+| Correlation | Multi-pass Fourier transform correlation with window deformation (one to four passes, any even interrogation area from 8 to 1024 px, free step in the first pass), linear or spline deformation, linear correlation, repeated last pass, autocorrelation suppression, both Gaussian peak fits |
 | Calibration | Known distance, time step, axis direction, origin |
-| Validation | Velocity limits, normalized median test, standard deviation test, correlation coefficient test, second peak substitution, manual deletion, interpolation |
+| Validation | Velocity limits in a u versus v plot (rectangle, freehand, automatic), normalized median test with selectable neighborhood, standard deviation test, correlation coefficient test, second peak substitution, manual deletion, interpolation over the whole field (PIVlab method) or from neighboring vectors with adjustable size |
 | Derived maps | Velocity magnitude, u, v, vorticity, divergence, shear rate, strain rate, Q criterion, flow direction, correlation coefficient |
-| Data | Spatial smoothing, mean flow subtraction, time average, standard deviation, turbulent kinetic energy, histogram, statistics |
-| Display | Streamlines, several color maps, vector scale, density and colors |
+| Data | Spatial smoothing, mean flow subtraction, time average, standard deviation, turbulent kinetic energy |
+| Statistics | Mean, standard deviation, minimum and maximum, histogram of u, v, magnitude and sub-pixels with adjustable bins, scatter plot of u and v |
+| Display | Vectors, contour or both, contour lines, streamlines, several color maps, vector scale, width, density and colors |
 | Extraction | Poly-line profile, area mean, minimum, maximum and circulation, distance and angle |
 | Synthetic images | Hamel-Oseen vortex, Rankine vortex, linear shift, rotation |
 | Export | CSV, Tecplot, ParaView (VTK), PNG figure, settings file |
@@ -25,9 +26,9 @@ Image acquisition is left out as requested.
 
 | Area | Features |
 |---|---|
-| Correlation | Ensemble correlation, single-pass direct correlation, repeated (multiplied) correlation, free window step, correlation matrix display, uncertainty map |
+| Correlation | Ensemble correlation, single-pass direct correlation, repeated (multiplied) correlation, correlation matrix display, uncertainty map |
 | Masks | Automatic masks (bright, dark, low contrast), mask import and export, different masks per frame |
-| Validation | Bright object and low contrast filters, notch filter, freehand limits in a velocity scatter plot |
+| Validation | Bright object and low contrast filters, notch filter |
 | Time data | Phase average, moving average in time |
 | Display | Line integral convolution, high-pass vector field, reference vector |
 | Extraction | Circle and circle series, tangential and normal velocity, area series over all frames |

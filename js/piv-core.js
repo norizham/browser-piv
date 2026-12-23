@@ -403,8 +403,115 @@
 
   /* ---------- Vector validation ---------- */
 
-  function medianTestScore(u, v, refU, refV, w, h) {
-    const eps = 0.1, b = 2;
+  /* True if the point lies inside the closed polygon [[x, y], ...]. */
+  function inPolygon(P, x, y) {
+    let inside = false;
+    for (let a = 0, b = P.length - 1; a < P.length; b = a++) {
+      if ((P[a][1] > y) !== (P[b][1] > y) && x < (P[b][0] - P[a][0]) * (y - P[a][1]) / (P[b][1] - P[a][1]) + P[a][0]) inside = !inside;
+    }
+    return inside;
+  }
+  /* Velocity limits: a rectangle [uMin, uMax, vMin, vMax] and a freehand region, both optional. */
+  const withinLimits = (o, u, v) => !(o.limits && (u < o.limits[0] || u > o.limits[1] || v < o.limits[2] || v > o.limits[3])) &&
+    !(o.region && !inPolygon(o.region, u, v));
+
+  /*
+   * Automatic velocity limits as in PIVlab: the occupied cells of the u-v plane are
+   * smoothed, and the outline of the largest dense region is returned as a polygon.
+   */
+  function autoLimits(u, v) {
+    // Only the neighborhood of the central 90 % is gridded, so that far outliers do not coarsen the grid
+    const near = a => { const p = percentile(a, 0.05), q = percentile(a, 0.95), d = Math.max(q - p, 1e-9); return [p - d, q + d]; };
+    const [ua, ub] = near(u), [va, vb] = near(v), pts = [];
+    for (let i = 0; i < u.length; i++) if (u[i] >= ua && u[i] <= ub && v[i] >= va && v[i] <= vb) pts.push(i);
+    if (pts.length < 10) return null;
+    const count = Math.max(625, pts.length), low = Math.ceil(Math.sqrt(count) / 25), n = Math.min(1500, Math.ceil(Math.sqrt(count)) + 30);
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const i of pts) { u0 = Math.min(u0, u[i]); u1 = Math.max(u1, u[i]); v0 = Math.min(v0, v[i]); v1 = Math.max(v1, v[i]); }
+    if (!(u1 > u0 && v1 > v0)) return null;
+    let m = new Float64Array(n * n);
+    for (const i of pts) m[Math.round((v[i] - v0) / (v1 - v0) * (n - 1)) * n + Math.round((u[i] - u0) / (u1 - u0) * (n - 1))] = 1;
+    const morph = (a, grow) => a.map((_, i) => {
+      const x = i % n, y = (i - x) / n;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        if (dx * dx + dy * dy > 5) continue;
+        const X = x + dx, Y = y + dy;
+        if (X < 0 || Y < 0 || X >= n || Y >= n) continue;
+        if ((a[Y * n + X] > 0) === grow) return grow ? 1 : 0;
+      }
+      return grow ? 0 : 1;
+    });
+    m = morph(morph(morph(morph(m, true), false), false), true); // closing, then opening
+    m = separable(m, n, n, gaussKernel(2 * Math.ceil(2 * low) + 1, low)).map(q => q > 0.333 ? 1 : 0);
+    const label = new Int32Array(n * n);
+    let best = 0, size = 0, id = 0;
+    for (let s = 0; s < n * n; s++) {
+      if (!m[s] || label[s]) continue;
+      const stack = [s]; let k = 0;
+      label[s] = ++id;
+      while (stack.length) {
+        const i = stack.pop(), x = i % n; k++;
+        for (const j of [x > 0 ? i - 1 : -1, x < n - 1 ? i + 1 : -1, i - n, i + n]) if (j >= 0 && j < n * n && m[j] && !label[j]) { label[j] = id; stack.push(j); }
+      }
+      if (k > size) { size = k; best = id; }
+    }
+    if (!best) return null;
+    // Outline along the cell edges, region on the right-hand side; the longest loop is the outer one
+    const on = (x, y) => x >= 0 && y >= 0 && x < n && y < n && label[y * n + x] === best, next = new Map(), W = n + 1;
+    const edge = (x, y, X, Y) => { const k = y * W + x; if (!next.has(k)) next.set(k, []); next.get(k).push(Y * W + X); };
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (on(x, y)) {
+      if (!on(x, y - 1)) edge(x, y, x + 1, y);
+      if (!on(x + 1, y)) edge(x + 1, y, x + 1, y + 1);
+      if (!on(x, y + 1)) edge(x + 1, y + 1, x, y + 1);
+      if (!on(x - 1, y)) edge(x, y + 1, x, y);
+    }
+    let loop = [];
+    while (next.size) {
+      const start = next.keys().next().value, l = [];
+      let k = start;
+      do { l.push(k); const e = next.get(k), q = e.pop(); if (!e.length) next.delete(k); k = q; } while (k !== start && next.has(k));
+      if (l.length > loop.length) loop = l;
+    }
+    const step = Math.max(1, Math.floor(loop.length / 80)), P = [];
+    for (let i = 0; i < loop.length; i += step) { // average over one step to remove the stairs
+      let x = 0, y = 0;
+      for (let q = 0; q < step; q++) { const k = loop[(i + q) % loop.length]; x += k % W; y += (k / W) | 0; }
+      P.push([u0 + (x / step - 0.5) / (n - 1) * (u1 - u0), v0 + (y / step - 0.5) / (n - 1) * (v1 - v0)]);
+    }
+    return P;
+  }
+
+  /*
+   * Replaces rejected vectors by the mean of the valid neighbors in a size x size
+   * window, weighted with the inverse squared distance. Gaps wider than the window
+   * are closed step by step from their border. Masked nodes stay empty.
+   */
+  function fillFromNeighbors(u, v, type, w, h, size) {
+    const b = Math.max(1, Math.floor(size / 2)), U = Float64Array.from(u), V = Float64Array.from(v);
+    let open = [];
+    for (let i = 0; i < U.length; i++) if (type[i] && U[i] !== U[i]) open.push(i);
+    while (open.length) {
+      const found = [], rest = [];
+      for (const i of open) {
+        const x = i % w, y = (i - x) / w;
+        let s = 0, a = 0, c = 0;
+        for (let Y = Math.max(0, y - b); Y <= Math.min(h - 1, y + b); Y++) for (let X = Math.max(0, x - b); X <= Math.min(w - 1, x + b); X++) {
+          const j = Y * w + X;
+          if (U[j] !== U[j]) continue;
+          const g = 1 / ((X - x) * (X - x) + (Y - y) * (Y - y));
+          s += g; a += g * U[j]; c += g * V[j];
+        }
+        if (s) found.push([i, a / s, c / s]); else rest.push(i);
+      }
+      if (!found.length) break;
+      for (const [i, a, c] of found) { U[i] = a; V[i] = c; }
+      open = rest;
+    }
+    return { u: U, v: V };
+  }
+
+  function medianTestScore(u, v, refU, refV, w, h, b = 2) {
+    const eps = 0.1;
     const mu = medfilt(refU, w, h, b), mv = medfilt(refV, w, h, b);
     const ru = medfilt(refU.map((x, i) => Math.abs(x - mu[i])), w, h, b);
     const rv = medfilt(refV.map((x, i) => Math.abs(x - mv[i])), w, h, b);
@@ -416,12 +523,9 @@
   /* Velocity limits, normalized median test (Westerweel and Scarano 2005), global standard deviation test. */
   function validate(uIn, vIn, w, h, o) {
     const u = Float64Array.from(uIn), v = Float64Array.from(vIn), n = u.length;
-    if (o.limits) {
-      const [a, b, c, d] = o.limits;
-      for (let i = 0; i < n; i++) if (u[i] < a || u[i] > b || v[i] < c || v[i] > d) u[i] = v[i] = NaN;
-    }
+    if (o.limits || o.region) for (let i = 0; i < n; i++) if (u[i] === u[i] && !withinLimits(o, u[i], v[i])) u[i] = v[i] = NaN;
     if (o.medianThreshold > 0 && countNaN(u) < n) {
-      const s = medianTestScore(inpaint(u, w, h), inpaint(v, w, h), inpaint(u, w, h), inpaint(v, w, h), w, h);
+      const s = medianTestScore(...[u, v, u, v].map(a => inpaint(a, w, h)), w, h, o.medianRadius);
       for (let i = 0; i < n; i++) if (s[i] > o.medianThreshold) u[i] = v[i] = NaN;
     }
     if (o.stdThreshold > 0) {
@@ -437,6 +541,7 @@
   /*
    * Validation of a finished analysis. Rejected vectors are first replaced by the
    * second correlation peak if that peak passes the same tests, then interpolated.
+   * fillSize selects neighbor interpolation with that window; without it the spring method of PIVlab is used.
    * type: 0 masked, 1 measured, 2 rejected (interpolated if requested), 3 second peak.
    */
   function validateField(r, o) {
@@ -451,20 +556,23 @@
     for (let i = 0; i < n; i++) type[i] = masked(i) ? 0 : u[i] !== u[i] ? 2 : 1;
     if (o.secondPeak && r.u2 && countNaN(u) < n) {
       const su = inpaint(u, w, h), sv = inpaint(v, w, h);
-      const score = o.medianThreshold > 0 ? medianTestScore(r.u2, r.v2, su, sv, w, h) : null;
+      const score = o.medianThreshold > 0 ? medianTestScore(r.u2, r.v2, su, sv, w, h, o.medianRadius) : null;
       const a = meanStd(u), b = meanStd(v), take = [];
       for (let i = 0; i < n; i++) {
         const p = r.u2[i], q = r.v2[i];
         if (type[i] !== 2 || manual.has(i) || !(p === p && q === q)) continue;
         if (o.minCorrelation > 0 && !(r.corr[i] >= o.minCorrelation)) continue;
-        if (o.limits && (p < o.limits[0] || p > o.limits[1] || q < o.limits[2] || q > o.limits[3])) continue;
+        if (!withinLimits(o, p, q)) continue;
         if (score && !(score[i] <= o.medianThreshold)) continue;
         if (o.stdThreshold > 0 && (Math.abs(p - a.mean) > o.stdThreshold * a.std || Math.abs(q - b.mean) > o.stdThreshold * b.std)) continue;
         take.push(i);
       }
       for (const i of take) { u[i] = r.u2[i]; v[i] = r.v2[i]; type[i] = 3; }
     }
-    if (o.interpolate && countNaN(u) < n) { u = inpaint(u, w, h); v = inpaint(v, w, h); }
+    if (o.interpolate && countNaN(u) < n) {
+      if (o.fillSize) ({ u, v } = fillFromNeighbors(u, v, type, w, h, o.fillSize));
+      if (!o.fillSize || o.smooth > 0) { u = inpaint(u, w, h); v = inpaint(v, w, h); }
+    }
     if (o.smooth > 0 && countNaN(u) === 0) { u = smoothn(u, w, h, o.smooth); v = smoothn(v, w, h, o.smooth); }
     for (let i = 0; i < n; i++) if (masked(i)) u[i] = v[i] = NaN;
     return { w, h, x: r.x, y: r.y, u, v, type, corr: r.corr };
@@ -837,5 +945,5 @@
     return { a: { w, h, data: a }, b: { w, h, data: b } };
   }
 
-  return { analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
+  return { inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
 });

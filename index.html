@@ -84,12 +84,12 @@
       <label class="check"><input type="checkbox" id="useStd" checked>Standard deviation filter</label>
       <label for="std">Threshold (n x standard deviation)</label><input type="number" id="std" value="7" min="1" step="0.5">
       <label class="check"><input type="checkbox" id="useMedian" checked>Local median filter</label>
-      <label for="median">Threshold</label><input type="number" id="median" value="3" min="0.5" step="0.5">
-      <label class="check"><input type="checkbox" id="useLimits">Velocity limits</label>
-      <fieldset class="limits"><legend id="limText">Limits of u and v</legend><input type="number" id="uMin" step="any" placeholder="u min" aria-label="Minimum u"><input type="number" id="uMax" step="any" placeholder="u max" aria-label="Maximum u"><input type="number" id="vMin" step="any" placeholder="v min" aria-label="Minimum v"><input type="number" id="vMax" step="any" placeholder="v max" aria-label="Maximum v"></fieldset>
+      <label for="median">Threshold</label><input type="number" id="median" value="3" min="0.5" step="0.5"><label for="medianSize">Neighborhood (vectors)</label><select id="medianSize"><option value="1">3 x 3</option><option value="2" selected>5 x 5 (PIVlab)</option><option value="3">7 x 7</option></select>
+      <h3>Velocity limits</h3><p class="note">Select the valid velocities in a plot of u versus v.</p><div class="three"><button type="button" id="limRect">Rectangle</button><button type="button" id="limFree">Freehand</button><button type="button" id="limAuto">Auto</button></div>
+      <fieldset class="limits"><legend id="limText">Limits of u and v</legend><input type="number" id="uMin" step="any" placeholder="u min" aria-label="Minimum u"><input type="number" id="uMax" step="any" placeholder="u max" aria-label="Maximum u"><input type="number" id="vMin" step="any" placeholder="v min" aria-label="Minimum v"><input type="number" id="vMax" step="any" placeholder="v max" aria-label="Maximum v"></fieldset><p class="note" id="limState"></p><button type="button" id="limClear">Clear all velocity limits</button>
       <div class="row"><button type="button" data-tool="delete">Reject vectors</button><button type="button" id="deleteUndo">Undo</button></div>
       <label class="check"><input type="checkbox" id="secondPeak" checked>Try second correlation peak</label>
-      <label class="check"><input type="checkbox" id="interpolate" checked>Interpolate missing data</label>
+      <label class="check"><input type="checkbox" id="interpolate" checked>Interpolate missing data</label><label for="fill">Interpolation method</label><select id="fill"><option value="spring">Whole field (PIVlab)</option><option value="near">Neighboring vectors</option></select><label for="fillSize">Neighborhood size (vectors, odd number)</label><input type="number" id="fillSize" value="5" min="3" max="51" step="2">
     </section>
     <section class="panel" data-panel="validImg" hidden>
       <h2>Image based validation</h2>
@@ -126,9 +126,9 @@
     </section>
     <section class="panel" data-panel="plot" hidden>
       <h2>Modify plot appearance</h2>
-      <label class="check"><input type="checkbox" id="vectors" checked>Display vectors</label>
+      <label for="plotType">Plot type</label><select id="plotType"><option value="both">Vectors and contour</option><option value="vectors">Vectors only</option><option value="contour">Contour only</option><option value="image">Image only</option></select><label class="check"><input type="checkbox" id="lines">Contour lines</label><label for="levels">Number of contour levels</label><input type="number" id="levels" value="10" min="2" max="50"><label for="colLines">Contour line color</label><input type="color" id="colLines" value="#000000">
       <label for="vScale">Vector scale</label><input type="number" id="vScale" value="1" min="0.1" step="0.25">
-      <label for="every">Plot every nth vector (0 = automatic)</label><input type="number" id="every" value="0" min="0" max="20">
+      <label for="vWidth">Vector width (px)</label><input type="number" id="vWidth" value="1" min="0.25" max="10" step="0.25"><label for="every">Plot every nth vector (0 = automatic)</label><input type="number" id="every" value="0" min="0" max="20">
       <div class="two"><span><label for="colValid">Valid vectors</label><input type="color" id="colValid" value="#ffffff"></span><span><label for="colInter">Interpolated vectors</label><input type="color" id="colInter" value="#ff9d2e"></span></div>
       <label for="cmap">Color map</label><select id="cmap"><option value="auto">Automatic</option><option value="seq">Viridis</option><option value="plasma">Plasma</option><option value="jet">Jet</option><option value="gray">Gray</option><option value="div">Blue to red</option></select>
       <label for="opacity">Color map opacity (%)</label><input type="number" id="opacity" value="85" min="0" max="100" step="5">
@@ -161,8 +161,9 @@
     <section class="panel" data-panel="stats" hidden>
       <h2>Statistics</h2>
       <dl id="stats"></dl>
-      <h3 id="histTitle">Histogram</h3>
-      <svg id="hist" role="img" aria-labelledby="histTitle"></svg>
+      <label for="histSel">Histogram plot</label><select id="histSel"><option value="u">u velocity</option><option value="v">v velocity</option><option value="speed">Velocity magnitude</option><option value="sub">Sub-pixels</option><option value="shown">Display parameter</option></select>
+      <label for="bins">Bins</label><input type="number" id="bins" value="100" min="2" max="1000">
+      <button type="button" id="histDraw">Histogram</button><button type="button" id="scatDraw">Scatter plot u and v</button>
     </section>
     <section class="panel" data-panel="synth" hidden>
       <h2>Particle image generation</h2>
@@ -211,7 +212,14 @@
   </form>
   <section id="stage"><canvas id="canvas" tabindex="0" aria-label="Image and velocity field viewer"></canvas>
     <p id="hint" hidden><span></span><button type="button" id="hintDone" class="primary" hidden>Finish</button><button type="button" id="hintUndo" hidden>Undo point</button><button type="button" id="hintCancel">Cancel</button></p>
-    <p id="msg" role="status"></p></section>
+    <p id="msg" role="status"></p>
+    <div id="plotWin" role="dialog" aria-labelledby="plotTitle" hidden>
+      <div class="bar"><h2 id="plotTitle"></h2>
+        <span class="limOnly"><button type="button" id="winRect">Rectangle</button><button type="button" id="winFree">Freehand</button><button type="button" id="winAuto">Auto</button><button type="button" id="winClear">Clear</button><button type="button" id="winOut" aria-label="Zoom out">−</button><button type="button" id="winIn" aria-label="Zoom in">+</button></span>
+        <label class="check limOnly"><input type="checkbox" id="limAll">All frames</label>
+        <span><button type="button" id="winPng">Save PNG</button><button type="button" id="winCsv">Save CSV</button><button type="button" id="winClose" class="primary">Done</button></span></div>
+      <canvas id="plot"></canvas><p id="plotNote" class="note"></p>
+    </div></section>
 </main>
 <script src="vendor/pako_inflate.min.js"></script>
 <script src="vendor/utif.js"></script>

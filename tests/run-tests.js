@@ -88,6 +88,29 @@ for (const [name, [flow, limit]] of Object.entries(flows)) {
     check('divergence (1/s)', Math.abs(d.divergence[220]), 1e-9);
   }
 }
+/* Velocity limits and neighbor interpolation on a linear field with two outliers */
+{
+  const w = 15, h = 11, n = w * h, u = Float64Array.from({ length: n }, (_, i) => 1 + 0.1 * (i % w)), v = Float64Array.from({ length: n }, (_, i) => 0.05 * ((i / w) | 0));
+  const type = new Uint8Array(n).fill(1), exact = u.slice(), bad = [5 * w + 7, 2 * w + 3];
+  for (const i of bad) { u[i] = -9; v[i] = 6; }
+  type[0] = 0; u[0] = v[0] = NaN;
+  const f = { w, h, x: u, y: u, u, v, type, corr: u };
+  for (const [name, o] of [['rectangle', { limits: [0, 3, -1, 1] }], ['freehand', { region: [[0, -1], [3, -1], [3, 1], [0, 1]] }]]) for (const fillSize of [0, 3, 7]) {
+    const r = PIV.validateField(f, { ...o, interpolate: true, fillSize });
+    check(name + ' limits, neighborhood ' + (fillSize || 'whole field') + ', error of replaced vectors', Math.max(...bad.map(i => Math.abs(r.u[i] - exact[i]))), fillSize === 7 ? 0.01 : 1e-6); // a 7 x 7 window is cut off by the border here
+    check('  wrongly classified vectors', r.type.reduce((a, q, i) => a + (q !== (i === 0 ? 0 : bad.includes(i) ? 2 : 1)), 0), 0);
+  }
+  const a = [], b = [];
+  for (let i = 1; i <= 4000; i++) { // normally distributed cloud (Box-Muller, low-discrepancy sequence)
+    const r = Math.sqrt(-2 * Math.log((i * 0.754877666) % 1)), t = 2 * Math.PI * ((i * 0.569840291) % 1);
+    a.push(2 + 0.5 * r * Math.cos(t)); b.push(1 + 0.3 * r * Math.sin(t));
+  }
+  for (let i = 0; i < 20; i++) { a.push(-20 + i * 2); b.push(15 - i); }
+  const P = PIV.autoLimits(a, b);
+  check('automatic limits, valid vectors rejected (%)', a.slice(0, 4000).filter((q, i) => !PIV.inPolygon(P, q, b[i])).length / 40, 5);
+  check('automatic limits, outliers accepted', a.slice(4000).filter((q, i) => PIV.inPolygon(P, q, b[4000 + i])).length, 1);
+}
+
 /* 4. Mask and region */
 {
   const s = PIV.synthetic({ w: 256, h: 256, flow: () => [2, 1] }), m = new Uint8Array(256 * 256);
