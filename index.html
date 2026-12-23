@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser PIV</title>
+<meta name="claude:search" content="Particle image velocimetry software that runs in the browser. A person opens particle image pairs, sets the interrogation windows and the calibration, and gets vector, speed and vorticity maps with data export. Step panels on the left, a dark image viewer in the center, laser green accent. Based on the algorithms of PIVlab.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Browser PIV</h1>
+  <p>Particle image velocimetry (PIV) in the browser</p>
+  <div class="run">
+    <button id="runOne" type="button">Analyze pair</button>
+    <button id="runAll" type="button" class="primary">Analyze all</button>
+    <button id="stop" type="button" class="primary" hidden>Stop</button>
+  </div>
+  <div id="bar" role="progressbar" aria-label="Analysis progress" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+</header>
+
+<main>
+  <form id="steps" autocomplete="off">
+    <details open>
+      <summary>Images</summary>
+      <div>
+        <label class="file" for="files">Open images<input id="files" type="file" multiple accept="image/*,.tif,.tiff,.bmp"></label>
+        <p class="note">Files stay on this computer. Supported formats are TIFF (8 and 16 bit, multi-page), PNG, JPEG and BMP. Files can also be dropped on the viewer.</p>
+        <label for="sequence">Pairing</label>
+        <select id="sequence"><option value="pairs">Double frame: 1-2, 3-4, 5-6</option><option value="series">Time series: 1-2, 2-3, 3-4</option></select>
+        <label for="example">Example data</label>
+        <select id="example"><option value="">Choose an example</option><option value="karman">Vortex street (PIVlab example)</option><option value="vortex">Synthetic vortex, known velocity</option></select>
+      </div>
+    </details>
+    <details>
+      <summary>Region and mask</summary>
+      <div>
+        <div class="row"><button type="button" data-tool="roi">Draw region</button><button type="button" id="roiClear">Full image</button></div>
+        <p class="note" id="roiText"></p>
+        <div class="row"><button type="button" data-tool="mask">Draw mask</button><button type="button" id="maskUndo">Remove last</button></div>
+        <p class="note">Vectors inside a masked polygon are excluded, for example on walls or solid objects.</p>
+      </div>
+    </details>
+    <details>
+      <summary>Image enhancement</summary>
+      <div>
+        <label class="check"><input type="checkbox" id="clahe" checked>Local contrast equalization</label>
+        <label for="claheSize">Tile size (px)</label><input type="number" id="claheSize" value="64" min="8" max="512">
+        <label class="check"><input type="checkbox" id="highpass">High-pass filter</label>
+        <label for="highpassSize">Kernel size (px)</label><input type="number" id="highpassSize" value="15" min="3" max="101">
+        <label class="check"><input type="checkbox" id="denoise">Noise reduction</label>
+        <label for="denoiseSize">Kernel size (px)</label><input type="number" id="denoiseSize" value="3" min="3" max="15">
+        <label class="check"><input type="checkbox" id="cap">Intensity capping</label>
+        <label class="check"><input type="checkbox" id="stretch">Contrast stretch</label>
+        <label class="check"><input type="checkbox" id="background">Subtract mean background</label>
+        <label class="check"><input type="checkbox" id="showPre">Show enhanced image</label>
+      </div>
+    </details>
+    <details open>
+      <summary>Correlation</summary>
+      <div>
+        <fieldset class="passes"><legend>Interrogation window per pass (px)</legend>
+          <select id="w1" aria-label="Pass 1"></select><select id="w2" aria-label="Pass 2"></select><select id="w3" aria-label="Pass 3"></select><select id="w4" aria-label="Pass 4"></select>
+        </fieldset>
+        <p class="note" id="stepText"></p>
+        <label for="subpixel">Subpixel peak fit</label>
+        <select id="subpixel"><option value="3pt">Gauss, 2 x 3 points</option><option value="2d">Gauss, two-dimensional 9 points</option></select>
+        <label for="deform">Window deformation</label>
+        <select id="deform"><option value="linear">Linear interpolation</option><option value="spline">Cubic spline interpolation</option></select>
+        <label class="check"><input type="checkbox" id="linearCorrelation">Linear correlation in the last pass</label>
+        <label class="check"><input type="checkbox" id="repeatLastPass">Repeat last pass until converged</label>
+        <label class="check"><input type="checkbox" id="noAutocorrelation">Suppress autocorrelation</label>
+      </div>
+    </details>
+    <details>
+      <summary>Calibration</summary>
+      <div>
+        <button type="button" data-tool="scale">Draw a known distance</button>
+        <div class="two"><span><label for="refPx">Distance in image (px)</label><input type="number" id="refPx" min="0" step="any"></span>
+        <span><label for="refMm">Real distance (mm)</label><input type="number" id="refMm" min="0" step="any"></span></div>
+        <label for="dt">Time step between images (ms)</label><input type="number" id="dt" min="0" step="any">
+        <p class="note" id="calText"></p>
+        <label for="yAxis">Vertical axis</label>
+        <select id="yAxis"><option value="up">Positive upward</option><option value="down">Positive downward</option></select>
+        <div class="row"><button type="button" data-tool="origin">Set origin</button><button type="button" id="originClear">Image corner</button></div>
+      </div>
+    </details>
+    <details>
+      <summary>Validation</summary>
+      <div>
+        <label class="check"><input type="checkbox" id="useMedian" checked>Normalized median test</label>
+        <label for="median">Threshold</label><input type="number" id="median" value="3" min="0.5" step="0.5">
+        <label class="check"><input type="checkbox" id="useStd" checked>Standard deviation test</label>
+        <label for="std">Threshold (standard deviations)</label><input type="number" id="std" value="7" min="1" step="0.5">
+        <label class="check"><input type="checkbox" id="useCorr">Correlation coefficient test</label>
+        <label for="minCorr">Minimum coefficient</label><input type="number" id="minCorr" value="0.3" min="0" max="1" step="0.05">
+        <label class="check"><input type="checkbox" id="useLimits">Velocity limits</label>
+        <fieldset class="limits"><legend id="limText">Minimum and maximum of u and v</legend>
+          <input type="number" id="uMin" step="any" placeholder="u min" aria-label="Minimum u"><input type="number" id="uMax" step="any" placeholder="u max" aria-label="Maximum u"><input type="number" id="vMin" step="any" placeholder="v min" aria-label="Minimum v"><input type="number" id="vMax" step="any" placeholder="v max" aria-label="Maximum v">
+        </fieldset>
+        <label class="check"><input type="checkbox" id="secondPeak" checked>Try second peak for rejected vectors</label>
+        <label class="check"><input type="checkbox" id="interpolate" checked>Interpolate missing vectors</label>
+        <label class="check"><input type="checkbox" id="useSmooth">Smooth the vector field</label>
+        <label for="smooth">Smoothing strength</label><input type="number" id="smooth" value="0.2" min="0.01" step="0.1">
+        <div class="row"><button type="button" data-tool="delete">Delete vectors</button><button type="button" id="deleteUndo">Undo delete</button></div>
+      </div>
+    </details>
+    <details>
+      <summary>Export</summary>
+      <div>
+        <button type="button" id="saveCsv">Vectors, this view (CSV)</button>
+        <button type="button" id="saveAll">Vectors, all pairs (CSV)</button>
+        <button type="button" id="savePng">Figure (PNG)</button>
+        <button type="button" id="saveProfile">Line profile (CSV)</button>
+        <div class="row"><button type="button" id="saveSet">Save settings</button><label class="file" for="loadSet">Load settings<input id="loadSet" type="file" accept=".json"></label></div>
+      </div>
+    </details>
+  </form>
+
+  <section id="work">
+    <div id="view">
+      <div class="tools">
+        <label for="quantity">Map</label><select id="quantity"></select>
+        <label class="check"><input type="checkbox" id="vectors" checked>Vectors</label>
+        <button type="button" data-tool="profile">Line profile</button>
+        <button type="button" id="viewSet" aria-expanded="false" aria-controls="viewOpts">Display</button>
+        <span class="zoom"><button type="button" id="zoomOut" aria-label="Zoom out">−</button><button type="button" id="zoomFit">Fit</button><button type="button" id="zoomIn" aria-label="Zoom in">+</button></span>
+      </div>
+      <div id="viewOpts" hidden>
+        <span><label for="every">Show every nth vector</label><input type="number" id="every" value="0" min="0" max="20" title="0 selects the density automatically"></span>
+        <span><label for="vScale">Vector length factor</label><input type="number" id="vScale" value="1" min="0.1" step="0.25"></span>
+        <span><label for="cMin">Color minimum</label><input type="number" id="cMin" step="any" placeholder="auto"></span>
+        <span><label for="cMax">Color maximum</label><input type="number" id="cMax" step="any" placeholder="auto"></span>
+        <span><label for="opacity">Map opacity (%)</label><input type="number" id="opacity" value="85" min="0" max="100" step="5"></span>
+        <span><label for="frameAB">Background image</label><select id="frameAB"><option value="0">First of pair</option><option value="1">Second of pair</option></select></span>
+      </div>
+      <div id="stage"><canvas id="canvas" tabindex="0" aria-label="Image and velocity field viewer"></canvas>
+        <p id="hint" hidden><span></span><button type="button" id="hintDone" hidden>Finish</button><button type="button" id="hintCancel">Cancel</button></p>
+        <p id="msg" role="status"></p><output id="probe"></output></div>
+      <div class="frames"><label for="pair" id="pairText">Pair</label><input type="range" id="pair" min="0" max="0" value="0"><label class="check"><input type="checkbox" id="mean">Time average</label></div>
+    </div>
+    <div id="data">
+      <section><h2>Summary</h2><dl id="stats"></dl></section>
+      <section><h2 id="histTitle">Distribution</h2><svg id="hist" role="img" aria-labelledby="histTitle"></svg></section>
+      <section><h2 id="profTitle">Line profile</h2><svg id="prof" role="img" aria-labelledby="profTitle"></svg></section>
+    </div>
+  </section>
+</main>
+
+<footer>The algorithms are based on <a href="https://github.com/Shrediquette/PIVlab">PIVlab</a> by William Thielicke (MIT License). This project is independent of PIVlab. Published results should cite <a href="https://doi.org/10.5334/jors.334">Thielicke and Sonntag (2021)</a> and <a href="https://doi.org/10.5334/jors.bl">Thielicke and Stamhuis (2014)</a>.</footer>
+
+<script src="vendor/pako_inflate.min.js"></script>
+<script src="vendor/utif.js"></script>
+<script src="js/piv-core.js"></script>
+<script src="js/images.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

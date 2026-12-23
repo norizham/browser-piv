@@ -1,0 +1,795 @@
+/*
+ * piv-core.js: particle image velocimetry engine.
+ *
+ * JavaScript port of the core algorithms of PIVlab
+ * (https://github.com/Shrediquette/PIVlab), Copyright (c) 2021 Dr. William Thielicke,
+ * MIT License. See THIRD_PARTY_NOTICES.md.
+ *
+ * Ported parts: piv_FFTmulti (multi-pass window deformation correlation),
+ * PIVlab_preproc (image enhancement), PIVlab_postproc and filtervectors (validation),
+ * derivative_calc (derived quantities).
+ *
+ * Conventions: arrays are row-major typed arrays. Displacements are in pixels per
+ * frame pair, u to the right and v downward (image axes). Unit conversion and axis
+ * orientation are applied later, in derive().
+ *
+ * The file runs unchanged in a page, in a Web Worker and in Node.js.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) module.exports = factory();
+  else root.PIV = factory();
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  /* ---------- Fast Fourier transform (radix 2, square, in place) ---------- */
+
+  const plans = new Map();
+  function plan(n) {
+    let p = plans.get(n);
+    if (p) return p;
+    if (n < 2 || (n & (n - 1))) throw new Error('Transform size must be a power of two.');
+    const rev = new Uint32Array(n), cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
+    const bits = Math.log2(n);
+    for (let i = 0; i < n; i++) {
+      let r = 0;
+      for (let b = 0; b < bits; b++) if (i & (1 << b)) r |= 1 << (bits - 1 - b);
+      rev[i] = r;
+    }
+    for (let i = 0; i < n / 2; i++) {
+      cos[i] = Math.cos(2 * Math.PI * i / n);
+      sin[i] = Math.sin(2 * Math.PI * i / n);
+    }
+    p = { n, rev, cos, sin };
+    plans.set(n, p);
+    return p;
+  }
+
+  /* Forward transform of n values starting at `off`, spaced by `st`. */
+  function fft1(re, im, off, st, p) {
+    const { n, rev, cos, sin } = p;
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) {
+        const a = off + i * st, b = off + j * st;
+        let t = re[a]; re[a] = re[b]; re[b] = t;
+        t = im[a]; im[a] = im[b]; im[b] = t;
+      }
+    }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1, tw = n / size;
+      for (let s = 0; s < n; s += size) {
+        for (let k = 0, t = 0; k < half; k++, t += tw) {
+          const a = off + (s + k) * st, b = a + half * st;
+          const c = cos[t], d = sin[t];
+          const xr = re[b] * c + im[b] * d, xi = im[b] * c - re[b] * d;
+          re[b] = re[a] - xr; im[b] = im[a] - xi;
+          re[a] += xr; im[a] += xi;
+        }
+      }
+    }
+  }
+  function fft2(re, im, n) {
+    const p = plan(n);
+    for (let y = 0; y < n; y++) fft1(re, im, y * n, 1, p);
+    for (let x = 0; x < n; x++) fft1(re, im, x, n, p);
+  }
+
+  /*
+   * Cross-correlation of two real n x n windows, zero lag at (n/2, n/2).
+   * Both windows are packed into one complex transform.
+   */
+  function makeCorrelator(n, linear) {
+    const m = linear ? 2 * n : n, mm = m * m;
+    const re = new Float64Array(mm), im = new Float64Array(mm);
+    const cr = new Float64Array(mm), ci = new Float64Array(mm);
+    return function correlate(a, b, out) {
+      if (linear) {
+        let ma = 0, mb = 0;
+        for (let i = 0; i < n * n; i++) { ma += a[i]; mb += b[i]; }
+        ma /= n * n; mb /= n * n;
+        re.fill(0); im.fill(0);
+        for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+          re[y * m + x] = a[y * n + x] - ma;
+          im[y * m + x] = b[y * n + x] - mb;
+        }
+      } else {
+        re.set(a); im.set(b);
+      }
+      fft2(re, im, m);
+      for (let y = 0; y < m; y++) {
+        const y2 = (m - y) % m;
+        for (let x = 0; x < m; x++) {
+          const i = y * m + x, j = y2 * m + (m - x) % m;
+          const ar = (re[i] + re[j]) / 2, ai = (im[i] - im[j]) / 2;
+          const br = (im[i] + im[j]) / 2, bi = (re[j] - re[i]) / 2;
+          // conj(A) * B, conjugated so that a forward transform acts as the inverse
+          cr[i] = ar * br + ai * bi;
+          ci[i] = -(ar * bi - ai * br);
+        }
+      }
+      fft2(cr, ci, m);
+      const h = n / 2;
+      for (let y = 0; y < n; y++) {
+        const sy = (y - h + m) % m;
+        for (let x = 0; x < n; x++) out[y * n + x] = cr[sy * m + (x - h + m) % m] / mm;
+      }
+    };
+  }
+
+  /* ---------- Small numeric helpers ---------- */
+
+  function countNaN(a) { let c = 0; for (let i = 0; i < a.length; i++) if (a[i] !== a[i]) c++; return c; }
+
+  function meanStd(a) {
+    let n = 0, s = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] === a[i]) { s += a[i]; n++; }
+    const mean = n ? s / n : NaN;
+    let q = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] === a[i]) q += (a[i] - mean) * (a[i] - mean);
+    return { n, mean, std: n > 1 ? Math.sqrt(q / (n - 1)) : 0 };
+  }
+
+  function percentile(a, p) {
+    const v = Float64Array.from(a).filter(x => x === x).sort();
+    if (!v.length) return NaN;
+    const t = p * (v.length - 1), i = Math.floor(t);
+    return v[i] + (v[Math.min(i + 1, v.length - 1)] - v[i]) * (t - i);
+  }
+
+  /*
+   * Fills NaN nodes with the spring analogy (inpaint_nans method 4 in PIVlab):
+   * every missing node is connected to its four neighbors by springs. The
+   * equilibrium is found with conjugate gradients.
+   */
+  function inpaint(a, w, h) {
+    const out = Float64Array.from(a), idx = [];
+    for (let i = 0; i < a.length; i++) if (a[i] !== a[i]) idx.push(i);
+    const n = idx.length;
+    if (!n) return out;
+    if (n === a.length) return out.fill(0);
+    const pos = new Int32Array(a.length).fill(-1);
+    idx.forEach((v, k) => { pos[v] = k; });
+    const nb = new Int32Array(n * 4).fill(-1), deg = new Float64Array(n), rhs = new Float64Array(n);
+    let known = 0, cnt = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] === a[i]) { known += a[i]; cnt++; }
+    known /= cnt;
+    for (let k = 0; k < n; k++) {
+      const i = idx[k], x = i % w, y = (i - x) / w;
+      const list = [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1];
+      for (let q = 0; q < 4; q++) {
+        const j = list[q];
+        if (j < 0) continue;
+        deg[k]++;
+        if (pos[j] >= 0) nb[k * 4 + q] = pos[j]; else rhs[k] += a[j];
+      }
+    }
+    const x = new Float64Array(n).fill(known), r = new Float64Array(n), p = new Float64Array(n), Ap = new Float64Array(n);
+    const mul = (v, o) => {
+      for (let k = 0; k < n; k++) {
+        let s = deg[k] * v[k];
+        for (let q = k * 4; q < k * 4 + 4; q++) if (nb[q] >= 0) s -= v[nb[q]];
+        o[k] = s;
+      }
+    };
+    mul(x, Ap);
+    let rz = 0, r0 = 0;
+    for (let k = 0; k < n; k++) { r[k] = rhs[k] - Ap[k]; p[k] = r[k] / deg[k]; rz += r[k] * p[k]; r0 += rhs[k] * rhs[k]; }
+    const tol = 1e-16 * (r0 + 1e-12);
+    for (let it = 0; it < 4 * n + 50 && rz > tol; it++) {
+      mul(p, Ap);
+      let pAp = 0;
+      for (let k = 0; k < n; k++) pAp += p[k] * Ap[k];
+      if (!(pAp > 0)) break;
+      const al = rz / pAp;
+      let rz2 = 0;
+      for (let k = 0; k < n; k++) { x[k] += al * p[k]; r[k] -= al * Ap[k]; rz2 += r[k] * r[k] / deg[k]; }
+      const be = rz2 / rz;
+      for (let k = 0; k < n; k++) p[k] = r[k] / deg[k] + be * p[k];
+      rz = rz2;
+    }
+    for (let k = 0; k < n; k++) out[idx[k]] = x[k];
+    return out;
+  }
+
+  /* Median filter with symmetric borders, as medfilt2(..., 'symmetric'). */
+  function medfilt(a, w, h, b) {
+    const out = new Float64Array(a.length), size = (2 * b + 1) * (2 * b + 1);
+    const buf = new Float64Array(size), mid = size >> 1;
+    const ref = (i, n) => { if (n === 1) return 0; while (i < 0 || i >= n) i = i < 0 ? -1 - i : 2 * n - 1 - i; return i; };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let k = 0;
+      for (let j = -b; j <= b; j++) {
+        const yy = ref(y + j, h) * w;
+        for (let i = -b; i <= b; i++) {
+          const v = a[yy + ref(x + i, w)];
+          let q = k++;
+          while (q > 0 && buf[q - 1] > v) { buf[q] = buf[q - 1]; q--; }
+          buf[q] = v;
+        }
+      }
+      out[y * w + x] = buf[mid];
+    }
+    return out;
+  }
+
+  /*
+   * Penalized least squares smoothing in the discrete cosine domain
+   * (D. Garcia, Comput. Stat. Data Anal. 54, 1167-1178, 2010).
+   * When `s` is omitted, it is chosen by generalized cross-validation.
+   */
+  const dctCache = new Map();
+  function dctMatrix(n) {
+    let m = dctCache.get(n);
+    if (m) return m;
+    m = new Float64Array(n * n);
+    for (let k = 0; k < n; k++) {
+      const c = Math.sqrt((k ? 2 : 1) / n);
+      for (let i = 0; i < n; i++) m[k * n + i] = c * Math.cos(Math.PI * (i + 0.5) * k / n);
+    }
+    if (dctCache.size > 16) dctCache.clear();
+    dctCache.set(n, m);
+    return m;
+  }
+  function dct2(a, w, h, inverse) {
+    const Mx = dctMatrix(w), My = dctMatrix(h), t = new Float64Array(w * h), o = new Float64Array(w * h);
+    for (let y = 0; y < h; y++) for (let k = 0; k < w; k++) {
+      let s = 0;
+      if (inverse) for (let i = 0; i < w; i++) s += Mx[i * w + k] * a[y * w + i];
+      else for (let i = 0; i < w; i++) s += Mx[k * w + i] * a[y * w + i];
+      t[y * w + k] = s;
+    }
+    for (let k = 0; k < h; k++) for (let i = 0; i < h; i++) {
+      const c = inverse ? My[i * h + k] : My[k * h + i];
+      for (let x = 0; x < w; x++) o[k * w + x] += c * t[i * w + x];
+    }
+    return o;
+  }
+  function smoothn(a, w, h, s) {
+    if (w * h < 2) return Float64Array.from(a);
+    const d = dct2(a, w, h, false), L2 = new Float64Array(w * h), n = w * h;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const l = -4 + 2 * Math.cos(Math.PI * x / w) + 2 * Math.cos(Math.PI * y / h);
+      L2[y * w + x] = l * l;
+    }
+    if (s === undefined) {
+      const dims = (w > 1 ? 1 : 0) + (h > 1 ? 1 : 0);
+      const bound = H => { const q = Math.pow(H, 2 / dims); return (Math.pow((1 + Math.sqrt(1 + 8 * q)) / 4 / q, 2) - 1) / 16; };
+      const score = p => {
+        const sp = Math.pow(10, p);
+        let rss = 0, tr = 0;
+        for (let i = 0; i < n; i++) { const g = 1 / (1 + sp * L2[i]), e = d[i] * (g - 1); rss += e * e; tr += g; }
+        return rss / n / Math.pow(1 - tr / n, 2);
+      };
+      let lo = Math.log10(bound(0.99)), hi = Math.log10(bound(1e-6));
+      const gr = (Math.sqrt(5) - 1) / 2;
+      let c = hi - gr * (hi - lo), e = lo + gr * (hi - lo), fc = score(c), fe = score(e);
+      while (hi - lo > 0.05) {
+        if (fc < fe) { hi = e; e = c; fe = fc; c = hi - gr * (hi - lo); fc = score(c); }
+        else { lo = c; c = e; fc = fe; e = lo + gr * (hi - lo); fe = score(e); }
+      }
+      s = Math.pow(10, (lo + hi) / 2);
+    }
+    for (let i = 0; i < n; i++) d[i] /= 1 + s * L2[i];
+    return dct2(d, w, h, true);
+  }
+
+  /*
+   * One-dimensional interpolation weights of a not-a-knot cubic spline with
+   * uniform knots, evaluated (and extrapolated) at the positions `q`, given in
+   * knot units. Returns a function that maps knot values to interpolated values.
+   */
+  function splineMap(n, q) {
+    const M = new Float64Array(n), cp = new Float64Array(n);
+    return function (f, o) {
+      if (n === 1) { for (let i = 0; i < q.length; i++) o[i] = f[0]; return; }
+      M.fill(0);
+      if (n > 2) {
+        const d = i => 6 * (f[i - 1] - 2 * f[i] + f[i + 1]);
+        if (n === 3) { M[0] = M[1] = M[2] = d(1) / 6; }
+        else {
+          M[1] = d(1) / 6; cp[1] = 0;
+          for (let i = 2; i < n - 2; i++) { const den = 4 - cp[i - 1]; cp[i] = 1 / den; M[i] = (d(i) - M[i - 1]) / den; }
+          M[n - 2] = d(n - 2) / 6;
+          for (let i = n - 3; i >= 2; i--) M[i] -= cp[i] * M[i + 1];
+          M[0] = 2 * M[1] - M[2]; M[n - 1] = 2 * M[n - 2] - M[n - 3];
+        }
+      }
+      for (let i = 0; i < q.length; i++) {
+        const k = Math.min(Math.max(Math.floor(q[i]), 0), n - 2), t = q[i] - k, s = 1 - t;
+        o[i] = s * f[k] + t * f[k + 1] + ((s * s * s - s) * M[k] + (t * t * t - t) * M[k + 1]) / 6;
+      }
+    };
+  }
+  function resample(a, xOld, yOld, xNew, yNew) {
+    const w = xOld.length, h = yOld.length, W = xNew.length, H = yNew.length;
+    const unit = (old, nw) => { const st = old.length > 1 ? old[1] - old[0] : 1; return nw.map(v => (v - old[0]) / st); };
+    const mx = splineMap(w, unit(xOld, xNew)), my = splineMap(h, unit(yOld, yNew));
+    const t = new Float64Array(W * h), o = new Float64Array(W * H), row = new Float64Array(W);
+    for (let y = 0; y < h; y++) { mx(a.subarray(y * w, y * w + w), row); t.set(row, y * W); }
+    const col = new Float64Array(h), res = new Float64Array(H);
+    for (let x = 0; x < W; x++) {
+      for (let y = 0; y < h; y++) col[y] = t[y * W + x];
+      my(col, res);
+      for (let y = 0; y < H; y++) o[y * W + x] = res[y];
+    }
+    return o;
+  }
+
+  /* ---------- Image sampling ---------- */
+
+  /* Cubic B-spline prefilter (mirror boundaries), rows then columns. */
+  function bsplineCoefficients(img, w, h) {
+    const c = Float64Array.from(img), z = Math.sqrt(3) - 2, lam = 6;
+    const line = (off, st, n) => {
+      if (n < 2) return;
+      let s = c[off], zk = z;
+      for (let k = 1; k < Math.min(n, 30); k++) { s += zk * c[off + k * st]; zk *= z; }
+      c[off] = s * lam;
+      for (let k = 1; k < n; k++) c[off + k * st] = c[off + k * st] * lam + z * c[off + (k - 1) * st];
+      const e = off + (n - 1) * st;
+      c[e] = z / (z * z - 1) * (c[e] + z * c[e - st]);
+      for (let k = n - 2; k >= 0; k--) c[off + k * st] = z * (c[off + (k + 1) * st] - c[off + k * st]);
+    };
+    for (let y = 0; y < h; y++) line(y * w, 1, w);
+    for (let x = 0; x < w; x++) line(x, w, h);
+    return c;
+  }
+  function makeSampler(img, w, h, mode) {
+    if (mode === 'spline') {
+      const c = bsplineCoefficients(img, w, h);
+      const m = (i, n) => i < 0 ? -i : i >= n ? 2 * n - 2 - i : i;
+      return (x, y) => {
+        if (!(x >= 0 && y >= 0 && x <= w - 1 && y <= h - 1)) return NaN;
+        const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+        const gx = 1 - fx, gy = 1 - fy;
+        const wx0 = gx * gx * gx / 6, wx1 = 2 / 3 - fx * fx * (2 - fx) / 2, wx3 = fx * fx * fx / 6, wx2 = 1 - wx0 - wx1 - wx3;
+        const wy = [gy * gy * gy / 6, 2 / 3 - fy * fy * (2 - fy) / 2, 0, fy * fy * fy / 6];
+        wy[2] = 1 - wy[0] - wy[1] - wy[3];
+        const x0 = m(ix - 1, w), x1 = ix, x2 = m(ix + 1, w), x3 = m(ix + 2, w);
+        let s = 0;
+        for (let j = 0; j < 4; j++) {
+          const r = m(iy - 1 + j, h) * w;
+          s += wy[j] * (wx0 * c[r + x0] + wx1 * c[r + x1] + wx2 * c[r + x2] + wx3 * c[r + x3]);
+        }
+        return s;
+      };
+    }
+    return (x, y) => {
+      if (!(x >= 0 && y >= 0 && x <= w - 1 && y <= h - 1)) return NaN;
+      const ix = Math.min(Math.floor(x), w - 2), iy = Math.min(Math.floor(y), h - 2);
+      const fx = x - ix, fy = y - iy, i = iy * w + ix;
+      return (img[i] * (1 - fx) + img[i + 1] * fx) * (1 - fy) + (img[i + w] * (1 - fx) + img[i + w + 1] * fx) * fy;
+    };
+  }
+
+  /* ---------- Vector validation ---------- */
+
+  function medianTestScore(u, v, refU, refV, w, h) {
+    const eps = 0.1, b = 2;
+    const mu = medfilt(refU, w, h, b), mv = medfilt(refV, w, h, b);
+    const ru = medfilt(refU.map((x, i) => Math.abs(x - mu[i])), w, h, b);
+    const rv = medfilt(refV.map((x, i) => Math.abs(x - mv[i])), w, h, b);
+    const s = new Float64Array(u.length);
+    for (let i = 0; i < s.length; i++) s[i] = Math.hypot((u[i] - mu[i]) / (ru[i] + eps), (v[i] - mv[i]) / (rv[i] + eps));
+    return s;
+  }
+
+  /* Velocity limits, normalized median test (Westerweel and Scarano 2005), global standard deviation test. */
+  function validate(uIn, vIn, w, h, o) {
+    const u = Float64Array.from(uIn), v = Float64Array.from(vIn), n = u.length;
+    if (o.limits) {
+      const [a, b, c, d] = o.limits;
+      for (let i = 0; i < n; i++) if (u[i] < a || u[i] > b || v[i] < c || v[i] > d) u[i] = v[i] = NaN;
+    }
+    if (o.medianThreshold > 0 && countNaN(u) < n) {
+      const s = medianTestScore(inpaint(u, w, h), inpaint(v, w, h), inpaint(u, w, h), inpaint(v, w, h), w, h);
+      for (let i = 0; i < n; i++) if (s[i] > o.medianThreshold) u[i] = v[i] = NaN;
+    }
+    if (o.stdThreshold > 0) {
+      for (const a of [u, v]) {
+        const { mean, std } = meanStd(a), t = o.stdThreshold * std;
+        for (let i = 0; i < n; i++) if (Math.abs(a[i] - mean) > t) a[i] = NaN;
+      }
+    }
+    for (let i = 0; i < n; i++) if (u[i] !== u[i] || v[i] !== v[i]) u[i] = v[i] = NaN;
+    return { u, v };
+  }
+
+  /*
+   * Validation of a finished analysis. Rejected vectors are first replaced by the
+   * second correlation peak if that peak passes the same tests, then interpolated.
+   * type: 0 masked, 1 measured, 2 rejected (interpolated if requested), 3 second peak.
+   */
+  function validateField(r, o) {
+    const { w, h } = r, n = w * h, masked = i => r.type[i] === 0;
+    let u = Float64Array.from(r.u), v = Float64Array.from(r.v);
+    const manual = new Set(o.manual || []);
+    for (let i = 0; i < n; i++) {
+      if (manual.has(i) || (o.minCorrelation > 0 && !(r.corr[i] >= o.minCorrelation))) u[i] = v[i] = NaN;
+    }
+    ({ u, v } = validate(u, v, w, h, o));
+    const type = new Uint8Array(n);
+    for (let i = 0; i < n; i++) type[i] = masked(i) ? 0 : u[i] !== u[i] ? 2 : 1;
+    if (o.secondPeak && r.u2 && countNaN(u) < n) {
+      const su = inpaint(u, w, h), sv = inpaint(v, w, h);
+      const score = o.medianThreshold > 0 ? medianTestScore(r.u2, r.v2, su, sv, w, h) : null;
+      const a = meanStd(u), b = meanStd(v), take = [];
+      for (let i = 0; i < n; i++) {
+        const p = r.u2[i], q = r.v2[i];
+        if (type[i] !== 2 || manual.has(i) || !(p === p && q === q)) continue;
+        if (o.minCorrelation > 0 && !(r.corr[i] >= o.minCorrelation)) continue;
+        if (o.limits && (p < o.limits[0] || p > o.limits[1] || q < o.limits[2] || q > o.limits[3])) continue;
+        if (score && !(score[i] <= o.medianThreshold)) continue;
+        if (o.stdThreshold > 0 && (Math.abs(p - a.mean) > o.stdThreshold * a.std || Math.abs(q - b.mean) > o.stdThreshold * b.std)) continue;
+        take.push(i);
+      }
+      for (const i of take) { u[i] = r.u2[i]; v[i] = r.v2[i]; type[i] = 3; }
+    }
+    if (o.interpolate && countNaN(u) < n) { u = inpaint(u, w, h); v = inpaint(v, w, h); }
+    if (o.smooth > 0 && countNaN(u) === 0) { u = smoothn(u, w, h, o.smooth); v = smoothn(v, w, h, o.smooth); }
+    for (let i = 0; i < n; i++) if (masked(i)) u[i] = v[i] = NaN;
+    return { w, h, x: r.x, y: r.y, u, v, type, corr: r.corr };
+  }
+
+  /* ---------- Correlation analysis ---------- */
+
+  const fillMin = a => { let m = Infinity; for (let i = 0; i < a.length; i++) if (a[i] < m) m = a[i]; return m; };
+
+  /* Three-point Gaussian fit, or nine-point two-dimensional Gaussian fit (Nobach and Honkanen 2005). */
+  function subpixel(c, n, px, py, method, out) {
+    out[0] = out[1] = out[2] = NaN;
+    if (px < 1 || py < 1 || px > n - 2 || py > n - 2) return;
+    const i = py * n + px, L = Math.log;
+    if (method === '2d') {
+      let c10 = 0, c01 = 0, c11 = 0, c20 = 0, c02 = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+        const l = L(c[i + a + b * n]);
+        c10 += a * l; c01 += b * l; c11 += a * b * l; c20 += (3 * a * a - 2) * l; c02 += (3 * b * b - 2) * l;
+      }
+      c10 /= 6; c01 /= 6; c11 /= 4; c20 /= 6; c02 /= 6;
+      const den = 4 * c20 * c02 - c11 * c11;
+      out[0] = px + (c11 * c01 - 2 * c10 * c02) / den - n / 2;
+      out[1] = py + (c11 * c10 - 2 * c01 * c20) / den - n / 2;
+      out[2] = Math.max(Math.sqrt(-1 / (2 * c20)) || 0, Math.sqrt(-1 / (2 * c02)) || 0);
+    } else {
+      const f0 = L(c[i]);
+      let a = L(c[i - n]), b = L(c[i + n]), den = 2 * a - 4 * f0 + 2 * b;
+      out[1] = py + (a - b) / den - n / 2;
+      out[2] = Math.sqrt(-2 / den);
+      a = L(c[i - 1]); b = L(c[i + 1]); den = 2 * a - 4 * f0 + 2 * b;
+      out[0] = px + (a - b) / den - n / 2;
+    }
+    if (!isFinite(out[0]) || !isFinite(out[1]) || Math.abs(out[0]) > n / 2 || Math.abs(out[1]) > n / 2) out[0] = out[1] = NaN;
+  }
+
+  /*
+   * Analyzes one image pair.
+   * a, b: { w, h, data } gray images scaled 0..1. mask: Uint8Array (1 = excluded) or null.
+   * o: { windows: [64, 32, 16], step, roi: [x, y, w, h] or null, subpixel: '3pt' | '2d',
+   *      deform: 'linear' | 'spline', linearCorrelation, noAutocorrelation, repeatLastPass }
+   */
+  function analyze(a, b, mask, o, progress) {
+    if (a.w !== b.w || a.h !== b.h) throw new Error('The two images of a pair must have the same size.');
+    const windows = o.windows.slice(), passes = windows.length;
+    const [rx, ry, W, H] = o.roi || [0, 0, a.w, a.h];
+    let ia = windows[0], step = o.step && passes === 1 ? o.step : ia / 2;
+    if (W < ia || H < ia) throw new Error('The analysis region is smaller than the first interrogation window (' + ia + ' px).');
+    const P = ia / 2, w = W + 2 * P, h = H + 2 * P;
+    const crop = img => {
+      const c = new Float64Array(W * H);
+      for (let y = 0; y < H; y++) c.set(img.data.subarray((ry + y) * a.w + rx, (ry + y) * a.w + rx + W), y * W);
+      return c;
+    };
+    const A0 = crop(a), B0 = crop(b), lo = fillMin(A0);
+    const pad = c => { const p = new Float64Array(w * h).fill(lo); for (let y = 0; y < H; y++) p.set(c.subarray(y * W, y * W + W), (y + P) * w + P); return p; };
+    const A = pad(A0), B = pad(B0), sampleB = passes > 1 || o.repeatLastPass ? makeSampler(B, w, h, o.deform) : null;
+
+    let xs = null, ys = null, u = null, v = null, corr, type, u2, v2, oldDelta = 1, warning = null;
+    const res = new Float64Array(3);
+
+    for (let pass = 0, rep = 0; pass < passes;) {
+      const last = pass === passes - 1, deformed = pass > 0 || rep > 0;
+      let prevU = null, prevV = null;
+      if (deformed) {
+        prevU = u; prevV = v;
+        const f = validate(u, v, xs.length, ys.length, { stdThreshold: 8, medianThreshold: 5 });
+        if (pass === 1 && rep === 0) {
+          let m = 0, bad = 0;
+          for (let i = 0; i < type.length; i++) if (!type[i]) m++; else if (f.u[i] !== f.u[i]) bad++;
+          warning = bad / Math.max(1, type.length - m);
+        }
+        const s = last ? undefined : 4;
+        u = smoothn(inpaint(f.u, xs.length, ys.length), xs.length, ys.length, s);
+        v = smoothn(inpaint(f.v, xs.length, ys.length), xs.length, ys.length, s);
+      }
+      if (rep === 0 && pass > 0) { ia = windows[pass]; step = ia / 2; }
+
+      // Window grid, centered on the region (zero-based coordinates in the padded image)
+      const grid = (N) => {
+        const span = step * Math.floor(N / step), count = Math.floor((span - ia) / step) + 1;
+        return { first: P + Math.round(Math.max(0, N - (span - ia) - ia - 2) / 2), count };
+      };
+      const gx = grid(W), gy = grid(H), nx = gx.count, ny = gy.count, n = nx * ny;
+      const nxs = Float64Array.from({ length: nx }, (_, i) => gx.first + i * step + ia / 2);
+      const nys = Float64Array.from({ length: ny }, (_, i) => gy.first + i * step + ia / 2);
+      if (deformed && rep === 0) { u = resample(u, xs, ys, nxs, nys); v = resample(v, xs, ys, nxs, nys); }
+      if (!u) { u = new Float64Array(n); v = new Float64Array(n); }
+      xs = nxs; ys = nys;
+
+      // Second image, deformed with the predictor (bilinear between vectors)
+      const cw = (nx - 1) * step + ia, ch = (ny - 1) * step + ia, C = new Float64Array(cw * ch);
+      for (let y = 0; y < ch; y++) {
+        const gyy = (y + gy.first - ys[0]) / step, y0 = Math.floor(gyy), fy = gyy - y0;
+        const r0 = Math.min(Math.max(y0, 0), ny - 1) * nx, r1 = Math.min(Math.max(y0 + 1, 0), ny - 1) * nx;
+        for (let x = 0; x < cw; x++) {
+          if (!deformed) { C[y * cw + x] = B[(y + gy.first) * w + x + gx.first]; continue; }
+          const gxx = (x + gx.first - xs[0]) / step, x0 = Math.floor(gxx), fx = gxx - x0;
+          const c0 = Math.min(Math.max(x0, 0), nx - 1), c1 = Math.min(Math.max(x0 + 1, 0), nx - 1);
+          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+          C[y * cw + x] = sampleB(
+            x + gx.first + w00 * u[r0 + c0] + w10 * u[r0 + c1] + w01 * u[r1 + c0] + w11 * u[r1 + c1],
+            y + gy.first + w00 * v[r0 + c0] + w10 * v[r0 + c1] + w01 * v[r1 + c0] + w11 * v[r1 + c1]);
+        }
+      }
+
+      const correlate = makeCorrelator(ia, o.linearCorrelation && last), N2 = ia * ia;
+      const wa = new Float64Array(N2), wb = new Float64Array(N2), R = new Float64Array(N2), F = new Float64Array(N2);
+      type = new Uint8Array(n).fill(1);
+      const nu = new Float64Array(n).fill(NaN), nv = new Float64Array(n).fill(NaN);
+      if (last) { corr = new Float64Array(n); u2 = new Float64Array(n).fill(NaN); v2 = new Float64Array(n).fill(NaN); }
+
+      // Weight that keeps the correction search near the predictor in refinement passes
+      let weight = null;
+      const rad = o.noAutocorrelation ? 4 : Math.floor(ia / 3);
+      if (deformed && Math.floor(ia / 3) >= 3) {
+        weight = new Float64Array(N2);
+        for (let y = 0; y < ia; y++) for (let x = 0; x < ia; x++) {
+          const dx = x - ia / 2, dy = y - ia / 2;
+          if (Math.abs(dx) <= rad && Math.abs(dy) <= rad) weight[y * ia + x] = Math.min(1, Math.max(0, rad + 0.5 - Math.hypot(dx, dy)));
+        }
+      }
+      const rescale = m => {
+        let mn = Infinity, mx = -Infinity;
+        for (let i = 0; i < N2; i++) { if (m[i] < mn) mn = m[i]; if (m[i] > mx) mx = m[i]; }
+        const k = 255 / (mx - mn);
+        for (let i = 0; i < N2; i++) m[i] = (m[i] - mn) * k;
+        return mx > mn;
+      };
+
+      for (let iy = 0; iy < ny; iy++) {
+        for (let ix = 0; ix < nx; ix++) {
+          const k = iy * nx + ix, X = ix * step, Y = iy * step;
+          if (mask) {
+            const mx = Math.round(X + gx.first - P + ia / 2) + rx, my = Math.round(Y + gy.first - P + ia / 2) + ry;
+            if (mask[Math.min(my, a.h - 1) * a.w + Math.min(mx, a.w - 1)]) { type[k] = 0; continue; }
+          }
+          let sa = 0, sb = 0;
+          for (let y = 0; y < ia; y++) for (let x = 0; x < ia; x++) {
+            const p = A[(Y + y + gy.first) * w + X + x + gx.first], q = C[(Y + y) * cw + X + x];
+            wa[y * ia + x] = p; wb[y * ia + x] = q; sa += p; sb += q;
+          }
+          if (sb !== sb) continue; // window left the image
+          if (last) {
+            sa /= N2; sb /= N2;
+            let ab = 0, aa = 0, bb = 0;
+            for (let i = 0; i < N2; i++) { const p = wa[i] - sa, q = wb[i] - sb; ab += p * q; aa += p * p; bb += q * q; }
+            corr[k] = aa * bb > 0 ? ab / Math.sqrt(aa * bb) : 0;
+            if (!(aa * bb > 0)) continue; // no texture
+          }
+          correlate(wa, wb, R);
+          if (!deformed && o.noAutocorrelation) {
+            for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+              R[(ia / 2 + dy) * ia + ia / 2 + dx] *= 1 - Math.exp(-(dx * dx + dy * dy) / 4.5);
+            }
+          }
+          if (last) F.set(R);
+          if (weight) {
+            let m = 0;
+            for (let i = 0; i < N2; i++) m += R[i];
+            m /= N2;
+            for (let i = 0; i < N2; i++) R[i] = R[i] * weight[i] + m * (1 - weight[i]);
+          }
+          if (!rescale(R)) continue;
+          let p = 0;
+          for (let i = 1; i < N2; i++) if (R[i] > R[p]) p = i;
+          const px = p % ia, py = (p - px) / ia;
+          subpixel(R, ia, px, py, o.subpixel, res);
+          nu[k] = u[k] + res[0]; nv[k] = v[k] + res[1];
+          if (last) {
+            // Second peak: first peak suppressed with a Gaussian of its own width
+            const sg = res[2] > 0 && isFinite(res[2]) ? res[2] : (ia / 2 - 1) / 3;
+            rescale(F);
+            let q = -1, best = 0;
+            for (let y = 1; y < ia - 1; y++) for (let x = 1; x < ia - 1; x++) {
+              const val = F[y * ia + x] * (1 - Math.exp(-((x - px) * (x - px) + (y - py) * (y - py)) / (2 * sg * sg)));
+              if (val > best) { best = val; q = y * ia + x; }
+            }
+            if (q >= 0) {
+              const qx = q % ia;
+              subpixel(F, ia, qx, (q - qx) / ia, o.subpixel, res);
+              u2[k] = u[k] + res[0]; v2[k] = v[k] + res[1];
+            }
+          }
+        }
+        if (progress) progress((pass + (iy + 1) / ny) / passes);
+      }
+      u = nu; v = nv;
+
+      if (last && o.repeatLastPass && rep < 5) {
+        let d = 0;
+        if (rep > 0) {
+          let c = 0;
+          for (let i = 0; i < n; i++) { const e = Math.abs(prevU[i] - u[i]) + Math.abs(prevV[i] - v[i]); if (e === e) { d += e; c++; } }
+          d /= Math.max(1, c);
+        }
+        const change = Math.abs(oldDelta - d);
+        oldDelta = rep > 0 ? d : 1;
+        if (rep === 0 || change > 0.025) { rep++; continue; }
+      }
+      pass++;
+    }
+    return {
+      w: xs.length, h: ys.length, window: ia, step,
+      x: xs.map(q => q - P + rx), y: ys.map(q => q - P + ry), // zero-based pixel coordinates
+      u, v, u2, v2, corr, type, firstPassRejected: warning
+    };
+  }
+
+  /* ---------- Image enhancement ---------- */
+
+  function separable(src, w, h, k) {
+    const r = k.length >> 1, t = new Float64Array(w * h), o = new Float64Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let s = 0;
+      for (let i = -r; i <= r; i++) s += k[i + r] * src[y * w + Math.min(Math.max(x + i, 0), w - 1)];
+      t[y * w + x] = s;
+    }
+    for (let y = 0; y < h; y++) for (let i = -r; i <= r; i++) {
+      const q = Math.min(Math.max(y + i, 0), h - 1) * w, c = k[i + r];
+      for (let x = 0; x < w; x++) o[y * w + x] += c * t[q + x];
+    }
+    return o;
+  }
+  function gaussKernel(size, sigma) {
+    size = Math.max(1, Math.round(size)) | 1;
+    const r = size >> 1, k = Float64Array.from({ length: size }, (_, i) => Math.exp(-((i - r) * (i - r)) / (2 * sigma * sigma)));
+    const s = k.reduce((p, q) => p + q, 0);
+    return k.map(q => q / s);
+  }
+
+  /* Contrast limited adaptive histogram equalization. */
+  function clahe(src, w, h, size, clip) {
+    const tx = Math.max(2, Math.round(w / size)), ty = Math.max(2, Math.round(h / size)), bins = 256;
+    const tw = Math.ceil(w / tx), th = Math.ceil(h / ty), np = tw * th, maps = new Float64Array(tx * ty * bins);
+    const minClip = Math.ceil(np / bins), limit = minClip + Math.round(clip * (np - minClip));
+    const ref = (i, n) => i < n ? i : Math.max(0, 2 * n - 1 - i);
+    const bin = q => Math.min(bins - 1, Math.max(0, Math.round(q * (bins - 1))));
+    for (let j = 0; j < ty; j++) for (let i = 0; i < tx; i++) {
+      const hist = new Float64Array(bins);
+      for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) hist[bin(src[ref(j * th + y, h) * w + ref(i * tw + x, w)])]++;
+      let excess = 0;
+      for (let q = 0; q < bins; q++) if (hist[q] > limit) { excess += hist[q] - limit; hist[q] = limit; }
+      for (let guard = 0; excess > 1e-6 && guard < 50; guard++) {
+        let open = 0;
+        for (let q = 0; q < bins; q++) if (hist[q] < limit) open++;
+        if (!open) break;
+        const add = excess / open;
+        excess = 0;
+        for (let q = 0; q < bins; q++) if (hist[q] < limit) { hist[q] += add; if (hist[q] > limit) { excess += hist[q] - limit; hist[q] = limit; } }
+      }
+      let c = 0;
+      for (let q = 0; q < bins; q++) { c += hist[q]; maps[(j * tx + i) * bins + q] = Math.min(1, c / np); }
+    }
+    const out = new Float64Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const gy = (y + 0.5) / th - 0.5, j0 = Math.floor(gy), fy = gy - j0;
+      const a = Math.min(Math.max(j0, 0), ty - 1) * tx, b = Math.min(Math.max(j0 + 1, 0), ty - 1) * tx;
+      for (let x = 0; x < w; x++) {
+        const gx = (x + 0.5) / tw - 0.5, i0 = Math.floor(gx), fx = gx - i0, q = bin(src[y * w + x]);
+        const c = Math.min(Math.max(i0, 0), tx - 1), d = Math.min(Math.max(i0 + 1, 0), tx - 1);
+        out[y * w + x] = (maps[(a + c) * bins + q] * (1 - fx) + maps[(a + d) * bins + q] * fx) * (1 - fy) +
+          (maps[(b + c) * bins + q] * (1 - fx) + maps[(b + d) * bins + q] * fx) * fy;
+      }
+    }
+    return out;
+  }
+
+  /*
+   * o: { roi, background, stretch, cap, clahe, claheSize, highpass, highpassSize, denoise, denoiseSize }
+   * The order of the steps follows PIVlab_preproc.
+   */
+  function preprocess(img, o) {
+    const [rx, ry, w, h] = o.roi || [0, 0, img.w, img.h];
+    let d = new Float64Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y + ry) * img.w + x + rx;
+      d[y * w + x] = o.background ? Math.max(0, img.data[i] - o.background[i]) : img.data[i];
+    }
+    if (o.stretch) {
+      const lo = percentile(d, 0.01), hi = percentile(d, 0.99);
+      if (hi > lo) d = d.map(q => Math.min(1, Math.max(0, (q - lo) / (hi - lo))));
+    }
+    if (o.cap) {
+      const lim = percentile(d, 0.5) + 2 * meanStd(d).std;
+      d = d.map(q => Math.min(q, lim));
+    }
+    if (o.clahe) d = clahe(d, w, h, o.claheSize, 0.01);
+    if (o.highpass) {
+      const g = separable(d, w, h, gaussKernel(o.highpassSize, o.highpassSize));
+      d = d.map((q, i) => Math.max(0, q - g[i]));
+    }
+    if (o.denoise) {
+      const box = gaussKernel(o.denoiseSize, 1e6), m = separable(d, w, h, box), m2 = separable(d.map(q => q * q), w, h, box);
+      const va = m2.map((q, i) => Math.max(0, q - m[i] * m[i])), noise = meanStd(va).mean;
+      d = d.map((q, i) => m[i] + Math.max(0, va[i] - noise) / Math.max(va[i], noise, 1e-12) * (q - m[i]));
+      d = separable(d, w, h, gaussKernel(o.denoiseSize, o.denoiseSize / 2));
+    }
+    const out = Float32Array.from(img.data);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[(y + ry) * img.w + x + rx] = d[y * w + x];
+    return { w: img.w, h: img.h, data: out };
+  }
+
+  /* ---------- Derived quantities ---------- */
+
+  /*
+   * Converts a displacement field to physical quantities.
+   * c: { scale: meters per pixel, dt: seconds, yUp, height: image height in pixels, origin: [x, y] in pixels }
+   * With scale = dt = 1 the results are in pixels and frames.
+   * Positive vorticity is counterclockwise rotation as seen in the image, for either axis choice.
+   */
+  function derive(f, c) {
+    const { w, h } = f, n = w * h, k = c.scale / c.dt, sy = c.yUp ? -1 : 1, o = c.origin || [0, c.yUp ? c.height - 1 : 0];
+    const r = { w, h, type: f.type, corr: f.corr };
+    r.x = Float64Array.from(f.x, q => (q - o[0]) * c.scale);
+    r.y = Float64Array.from(f.y, q => sy * (q - o[1]) * c.scale);
+    r.u = f.u.map(q => q * k); r.v = f.v.map(q => sy * q * k);
+    const dx = w > 1 ? r.x[1] - r.x[0] : 1, dy = h > 1 ? r.y[1] - r.y[0] : 1;
+    for (const q of ['speed', 'vorticity', 'divergence', 'shear', 'strain', 'q', 'angle']) r[q] = new Float64Array(n);
+    const gx = (a, x, y) => { const p = Math.max(x - 1, 0), q = Math.min(x + 1, w - 1); return q > p ? (a[y * w + q] - a[y * w + p]) / ((q - p) * dx) : 0; };
+    const gy = (a, x, y) => { const p = Math.max(y - 1, 0), q = Math.min(y + 1, h - 1); return q > p ? (a[q * w + x] - a[p * w + x]) / ((q - p) * dy) : 0; };
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x, ux = gx(r.u, x, y), uy = gy(r.u, x, y), vx = gx(r.v, x, y), vy = gy(r.v, x, y);
+      r.speed[i] = Math.hypot(r.u[i], r.v[i]);
+      r.angle[i] = Math.atan2(r.v[i], r.u[i]) * 180 / Math.PI;
+      r.vorticity[i] = -sy * (vx - uy);
+      r.divergence[i] = ux + vy;
+      r.strain[i] = ux - vy;
+      r.shear[i] = Math.sqrt(2 * (ux * ux + vy * vy) + (uy + vx) * (uy + vx));
+      r.q[i] = 0.5 * (0.5 * (vx - uy) * (vx - uy) - ux * ux - vy * vy - 0.5 * (uy + vx) * (uy + vx));
+    }
+    return r;
+  }
+
+  /* Time average of validated fields that share one grid. Nodes without data stay NaN. */
+  function average(fields) {
+    const f = fields[0], n = f.w * f.h, u = new Float64Array(n), v = new Float64Array(n), c = new Float64Array(n), m = new Float64Array(n);
+    for (const g of fields) for (let i = 0; i < n; i++) if (g.u[i] === g.u[i]) { u[i] += g.u[i]; v[i] += g.v[i]; c[i] += g.corr[i]; m[i]++; }
+    for (let i = 0; i < n; i++) { u[i] = m[i] ? u[i] / m[i] : NaN; v[i] = m[i] ? v[i] / m[i] : NaN; c[i] = m[i] ? c[i] / m[i] : 0; }
+    return { w: f.w, h: f.h, x: f.x, y: f.y, u, v, corr: c, type: Uint8Array.from(m, q => q ? 1 : 0) };
+  }
+
+  /* ---------- Synthetic image pair with a known flow ---------- */
+
+  function synthetic(o) {
+    const { w, h, flow } = o, density = o.density || 0.03, d = o.diameter || 2.5, noise = o.noise || 0;
+    let s = (o.seed || 1) >>> 0;
+    const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const a = new Float32Array(w * h), b = new Float32Array(w * h), pad = 20;
+    const put = (img, x, y, I) => {
+      const r = Math.ceil(d * 1.5);
+      for (let j = Math.max(0, Math.round(y) - r); j <= Math.min(h - 1, Math.round(y) + r); j++)
+        for (let i = Math.max(0, Math.round(x) - r); i <= Math.min(w - 1, Math.round(x) + r); i++)
+          img[j * w + i] += I * Math.exp(-8 * ((i - x) * (i - x) + (j - y) * (j - y)) / (d * d));
+    };
+    const count = Math.round(density * (w + 2 * pad) * (h + 2 * pad));
+    for (let p = 0; p < count; p++) {
+      const x = rnd() * (w + 2 * pad) - pad, y = rnd() * (h + 2 * pad) - pad, I = 0.3 + 0.6 * rnd();
+      const [u, v] = flow(x, y);
+      put(a, x, y, I); put(b, x + u, y + v, I);
+    }
+    for (const img of [a, b]) for (let i = 0; i < img.length; i++) img[i] = Math.round(255 * Math.min(1, Math.max(0, img[i] + noise * (rnd() + rnd() + rnd() - 1.5)))) / 255;
+    return { a: { w, h, data: a }, b: { w, h, data: b } };
+  }
+
+  return { analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
+});

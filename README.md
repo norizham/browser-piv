@@ -1,2 +1,59 @@
-# browser-piv
-Browser-based Particle Image Velocimetry (PIV) software for velocity and vorticity analysis of image pairs. Inspired by PIVlab.
+# Browser PIV
+
+Particle image velocimetry (PIV) software that runs in a web browser. The algorithms are based on
+[PIVlab](https://github.com/Shrediquette/PIVlab) by William Thielicke. Images are processed on the
+computer of the user and are not uploaded.
+
+## Workflow
+
+1. **Images:** open TIFF, PNG, JPEG or BMP files as double frames or as a time series.
+2. **Region and mask:** limit the analysis to a rectangle and exclude walls or objects.
+3. **Image enhancement:** equalize contrast, filter, and subtract the mean background.
+4. **Correlation:** select one to four passes with decreasing interrogation windows.
+5. **Calibration:** draw a known distance and enter the time step. Results are then in SI (International System of Units) units.
+6. **Validation:** reject outliers and interpolate missing vectors.
+7. **Export:** save vector data (CSV), figures (PNG), line profiles and settings.
+
+## Accuracy
+
+Results were compared with the original PIVlab code, executed in GNU Octave with the same settings
+(64, 32 and 16 px windows, no image enhancement). The table lists the vector difference in pixels.
+
+| Image pair | Vectors | Median | 99th percentile |
+|---|---|---|---|
+| PIVlab vortex street, 1024 x 765 px | 11 938 | 0.00003 | 0.0004 |
+| PIVlab jet, 1392 x 1040 px | 22 238 | 0.0003 | 0.013 |
+
+Synthetic images with known displacement are part of the test program:
+
+```
+node tests/run-tests.js
+```
+
+## Run locally
+
+No build step is needed. Start any static web server in this folder and open the address shown:
+
+```
+npx http-server
+```
+
+## Files
+
+| Path | Content |
+|---|---|
+| `index.html`, `style.css` | Page |
+| `js/piv-core.js` | Analysis engine, also usable in Node.js |
+| `js/piv-worker.js` | Background thread for the analysis |
+| `js/images.js` | Image decoding |
+| `js/app.js` | User interface |
+| `docs/pivlab-features.md` | Feature comparison with PIVlab |
+
+## Citation
+
+Published results should cite the PIVlab papers:
+
+- Thielicke, W. and Sonntag, R. (2021). Particle Image Velocimetry for MATLAB: Accuracy and enhanced algorithms in PIVlab. *Journal of Open Research Software*, 9(1), 12. https://doi.org/10.5334/jors.334
+- Thielicke, W. and Stamhuis, E. J. (2014). PIVlab: Towards User-friendly, Affordable and Accurate Digital Particle Image Velocimetry in MATLAB. *Journal of Open Research Software*, 2(1), e30. https://doi.org/10.5334/jors.bl
+
+Licenses of the reused code are listed in `THIRD_PARTY_NOTICES.md`.

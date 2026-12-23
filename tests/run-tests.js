@@ -1,0 +1,80 @@
+/* Accuracy tests of the analysis engine. Run with: node tests/run-tests.js */
+'use strict';
+const fs = require('fs'), path = require('path'), zlib = require('zlib'), PIV = require('../js/piv-core.js');
+let failed = 0;
+const check = (name, value, limit) => { const ok = value <= limit; if (!ok) failed++; console.log((ok ? 'pass' : 'FAIL') + '  ' + name + ': ' + value.toPrecision(3) + ' (limit ' + limit + ')'); };
+const sorted = a => Float64Array.from(a).sort(), at = (a, p) => a[Math.floor(p * (a.length - 1))];
+
+/* Minimal reader for the 8-bit gray PNG examples. */
+function readPng(file) {
+  const b = fs.readFileSync(file), idat = [];
+  let w, h;
+  for (let p = 8; p < b.length;) {
+    const n = b.readUInt32BE(p), t = b.toString('latin1', p + 4, p + 8), d = b.subarray(p + 8, p + 8 + n);
+    if (t === 'IHDR') { w = d.readUInt32BE(0); h = d.readUInt32BE(4); if (d[8] !== 8 || d[9] !== 0 || d[12]) throw new Error('unsupported PNG'); }
+    if (t === 'IDAT') idat.push(d);
+    p += 12 + n;
+  }
+  const r = zlib.inflateSync(Buffer.concat(idat)), o = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const f = r[y * (w + 1)];
+    for (let x = 0; x < w; x++) {
+      const a = x ? o[y * w + x - 1] : 0, u = y ? o[(y - 1) * w + x] : 0, c = x && y ? o[(y - 1) * w + x - 1] : 0, q = a + u - c;
+      const pa = Math.abs(q - a), pb = Math.abs(q - u), pc = Math.abs(q - c);
+      const pred = [0, a, u, (a + u) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? u : c][f];
+      o[y * w + x] = r[y * (w + 1) + 1 + x] + pred;
+    }
+  }
+  return { w, h, data: Float32Array.from(o, v => v / 255) };
+}
+
+/* 1. Agreement with the original PIVlab code (piv_FFTmulti executed in GNU Octave) */
+{
+  const dir = path.join(__dirname, '..', 'examples');
+  const r = PIV.analyze(readPng(dir + '/karman_01.png'), readPng(dir + '/karman_02.png'), null, { windows: [64, 32, 16], subpixel: '3pt', deform: 'linear' });
+  const rows = fs.readFileSync(path.join(__dirname, 'reference', 'karman_pivlab.csv'), 'utf8').trim().split('\n').slice(1).map(l => l.split(',').map(Number)), d = [];
+  for (const [x, y, u, v] of rows) { // PIVlab coordinates start at 1
+    const i = Math.round((y - 1 - r.y[0]) / r.step) * r.w + Math.round((x - 1 - r.x[0]) / r.step);
+    d.push(Math.hypot(u - r.u[i], v - r.v[i]));
+  }
+  const s = sorted(d);
+  check('PIVlab example, median difference (px), ' + d.length + ' vectors', at(s, 0.5), 1e-3);
+  check('PIVlab example, 99th percentile difference (px)', at(s, 0.99), 1e-2);
+}
+
+/* 2. Synthetic images with a known displacement */
+const flows = {
+  'uniform shift': [() => [3.3, -1.7], 0.03],
+  'rotation': [(x, y) => [-(y - 192) * 0.03, (x - 192) * 0.03], 0.06],
+  'shear': [(x, y) => [(y - 192) * 0.03, 0], 0.06]
+};
+for (const [name, [flow, limit]] of Object.entries(flows)) {
+  const s = PIV.synthetic({ w: 384, h: 384, flow, seed: 3 });
+  const r = PIV.analyze(s.a, s.b, null, { windows: [64, 32, 16], subpixel: '3pt', deform: 'spline' });
+  const f = PIV.validateField(r, { medianThreshold: 3, stdThreshold: 7, interpolate: true });
+  let e = 0, n = 0;
+  for (let y = 2; y < r.h - 2; y++) for (let x = 2; x < r.w - 2; x++) { const t = flow(r.x[x], r.y[y]), i = y * r.w + x; e += (f.u[i] - t[0]) ** 2 + (f.v[i] - t[1]) ** 2; n += 2; }
+  check(name + ', root mean square error (px)', Math.sqrt(e / n), limit);
+}
+
+/* 3. Signs and units: rotation of 0.03 rad per frame gives a vorticity of 0.06 per frame */
+{
+  const w = 21, n = w * w, x = Float64Array.from({ length: w }, (_, i) => i * 8), u = new Float64Array(n), v = new Float64Array(n);
+  for (let j = 0; j < w; j++) for (let i = 0; i < w; i++) { u[j * w + i] = (x[j] - 80) * 0.03; v[j * w + i] = -(x[i] - 80) * 0.03; } // counterclockwise on screen
+  for (const yUp of [true, false]) {
+    const d = PIV.derive({ w, h: w, x, y: x, u, v, type: new Uint8Array(n).fill(1), corr: u }, { scale: 1e-4, dt: 2e-3, yUp, height: 168 });
+    check('vorticity error (1/s), y ' + (yUp ? 'up' : 'down'), Math.abs(d.vorticity[220] - 0.06 / 2e-3), 1e-9);
+    check('divergence (1/s)', Math.abs(d.divergence[220]), 1e-9);
+  }
+}
+/* 4. Mask and region */
+{
+  const s = PIV.synthetic({ w: 256, h: 256, flow: () => [2, 1] }), m = new Uint8Array(256 * 256);
+  for (let y = 0; y < 256; y++) m.fill(1, y * 256, y * 256 + 100);
+  const r = PIV.analyze(s.a, s.b, m, { windows: [32, 16], roi: [40, 30, 180, 200], subpixel: '3pt', deform: 'linear' });
+  let bad = 0;
+  for (let i = 0; i < r.type.length; i++) if ((r.type[i] === 0) !== (r.x[i % r.w] < 100)) bad++;
+  check('vectors with a wrong mask state', bad, 0);
+  check('region offset error (px)', Math.max(0, 40 - r.x[0], r.x[r.w - 1] - 220), 0);
+}
+process.exitCode = failed ? 1 : 0;
