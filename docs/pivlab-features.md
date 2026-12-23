@@ -22,6 +22,14 @@ Image acquisition is left out as requested.
 | Export | CSV, MATLAB (MAT, with the variable names of PIVlab), Tecplot, ParaView (VTK), PNG figure with selectable width and resolution, SVG vector graphic, settings file, session file with images and results |
 | Speed | Parallel analysis of several pairs |
 
+## Additions to PIVlab
+
+| Area | Features |
+|---|---|
+| Measurement modes | Selection between dual frame dual pulse, single frame dual pulse and streak velocimetry, each with its own settings |
+| Single frame, dual pulse | Autocorrelation with displacement range and main flow direction, refinement with smaller windows |
+| Streak velocimetry | Path length from the brightness moments of each streak, vector map on a grid, export of single streaks |
+
 ## Planned
 
 | Area | Features |

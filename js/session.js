@@ -3,7 +3,8 @@
 'use strict';
 const Session = (() => {
   const MAGIC = 'BPIV0001', types = { Float64Array, Float32Array, Uint8Array };
-  const fields = ['x', 'y', 'u', 'v', 'u2', 'v2', 'corr', 'sigU', 'sigV', 'type'];
+  const fields = ['x', 'y', 'u', 'v', 'u2', 'v2', 'corr', 'sigU', 'sigV', 'type', 'tx', 'ty', 'tu', 'tv', 'tw'];
+  const tracks = /^t[xyuvw]$/; // single streaks, any number
   const needed = 'A current version of Chrome, Edge, Firefox or Safari is needed for session files.';
 
   async function pack(meta, raw, ensemble, frames) {
@@ -45,7 +46,7 @@ const Session = (() => {
         const r = { w: e.w, h: e.h, window: e.window, step: e.step, firstPassRejected: e.firstPassRejected };
         if (!count(r.w) || !count(r.h) || (e.pair !== 'ensemble' && !(Number.isInteger(e.pair) && e.pair >= 0 && e.pair < header.frames.length))) throw wrong;
         for (const [k, type, length] of e.arrays) {
-          if (!fields.includes(k) || !Object.hasOwn(types, type) || length !== (k === 'x' ? r.w : k === 'y' ? r.h : r.w * r.h)) throw wrong;
+          if (!fields.includes(k) || !Object.hasOwn(types, type) || (tracks.test(k) ? !(Number.isInteger(length) && length >= 0 && length === (r.tx || { length }).length) : length !== (k === 'x' ? r.w : k === 'y' ? r.h : r.w * r.h))) throw wrong;
           r[k] = new types[type](await take(length * types[type].BYTES_PER_ELEMENT).arrayBuffer());
         }
         if (['x', 'y', 'u', 'v', 'corr', 'type'].some(k => !r[k])) throw wrong;

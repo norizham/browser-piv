@@ -162,4 +162,17 @@ for (const noise of [0.1, 0.2]) {
   for (let i = 0; i < m.length; i++) if (m[i] !== (r(i, 80, 70) < 26.7 ? 1 : 0)) bad++;
   check('automatic mask, wrong pixels', bad, 40);
 }
+
+/* 8. Two light pulses in one image, and particle streaks, for shear and a jet */
+for (const [name, flow] of [['shear', (x, y) => [8 + (y - 270) * 0.02, 1]], ['jet', (x, y) => [4 + 12 * Math.exp(-(((y - 270) / 90) ** 2)), 0.5]]]) {
+  const s = PIV.synthetic({ w: 720, h: 540, flow, kind: 'single', density: 0.01, noise: 0.05, seed: 4, pad: 30 });
+  const f = PIV.validateField(PIV.analyzeSingle(s.a, null, { windows: [64, 48, 48], step: 16, dMin: 3, dMax: 20, direction: [1, 0], subpixel: '3pt', deform: 'spline' }), { medianThreshold: 3, stdThreshold: 7, interpolate: true });
+  let e = 0;
+  for (let i = 0; i < f.u.length; i++) { const t = flow(0, f.y[(i / f.w) | 0]); e += (f.u[i] - t[0]) ** 2 + (f.v[i] - t[1]) ** 2; }
+  check('two pulses in one image, ' + name + ', root mean square error (px)', Math.sqrt(e / f.u.length / 2), 0.15);
+  const path = (x, y) => flow(x, y).map(q => 2 * q), t = PIV.findStreaks(PIV.synthetic({ w: 720, h: 540, flow: path, kind: 'streak', density: 0.0006, noise: 0.05, seed: 4, pad: 50 }).a, null, { threshold: null, minLength: 4, maxLength: 60, diameter: 2.5, direction: [1, 0] });
+  const d = sorted(Array.from(t.x, (x, i) => Math.abs(Math.hypot(t.u[i], t.v[i]) - Math.hypot(...path(x, t.y[i])))));
+  check('streaks, ' + name + ', median error of the path length (px), ' + d.length + ' streaks', at(d, 0.5), 0.3);
+  check('streaks, ' + name + ', 90th percentile of the error (px)', at(d, 0.9), 1);
+}
 process.exitCode = failed ? 1 : 0;

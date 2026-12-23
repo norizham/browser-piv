@@ -10,7 +10,7 @@ Developed by Norizham A Razak, School of Aerospace Engineering, Universiti Sains
 
 The menu bar follows PIVlab. Entries marked as planned are not available yet.
 
-1. **File:** load TIFF, PNG, JPEG or BMP images, export results and journal figures, save and load sessions.
+1. **File:** select the measurement mode (dual frame dual pulse, single frame dual pulse or streak velocimetry), load TIFF, PNG, JPEG or BMP images, export results and journal figures, save and load sessions.
 2. **Image settings:** enhance the images, define a region of interest and draw masks.
 3. **Analysis:** select one to four passes with decreasing interrogation areas, or the ensemble correlation of all frames, and start the analysis.
 4. **Validation:** reject outliers and interpolate missing vectors.
@@ -37,6 +37,13 @@ Synthetic images with known displacement are part of the test program:
 ```
 node tests/run-tests.js
 ```
+
+Image sets with known motion (720 x 540 px, shear flow and jet) were used for the single image modes. Both are part of the test program.
+
+| Mode | Quantity | Error (px) |
+|---|---|---|
+| Single frame, dual pulse, 48 px area | Root mean square error of the vectors | about 0.1 |
+| Streak velocimetry, paths of 16 to 32 px | Median error of the path length | below 0.3 |
 
 ## Run locally
 

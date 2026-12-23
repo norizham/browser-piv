@@ -29,17 +29,17 @@
   const S = {
     frames: [], get: null, size: null, pair: 0, raw: [], valid: new Map(), deleted: new Map(),
     ensemble: null, frameMasks: new Map(), autoMasks: new Map(), masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null, rect: null, region: null,
-    view: { s: 1, x: 0, y: 0, fit: true }, tool: null, draft: [], hover: null, busy: null, background: null, epoch: 0
+    view: { s: 1, x: 0, y: 0, fit: true }, tool: null, times: {}, draft: [], hover: null, busy: null, background: null, epoch: 0
   };
 
   /* ---------- Settings ---------- */
 
-  const transient = new Set(['example', 'list', 'pair', 'view', 'distance', 'uMin', 'uMax', 'vMin', 'vMax']);
+  const transient = new Set(['files', 'example', 'list', 'pair', 'view', 'distance', 'uMin', 'uMax', 'vMin', 'vMax']);
   const saved = [...$('side').elements].filter(e => e.id && /INPUT|SELECT/.test(e.tagName) && e.type !== 'file' && !transient.has(e.id));
   const KEY = 'browser-piv-settings';
   const readSettings = () => ({
     version: 1, fields: Object.fromEntries(saved.map(e => [e.id, e.type === 'checkbox' ? e.checked : e.value])),
-    roi: S.roi, masks: S.masks, origin: S.origin, limits: { unit: 'px/frame, v downward', rectangle: S.rect, region: S.region }
+    roi: S.roi, masks: S.masks, origin: S.origin, times: S.times, limits: { unit: 'px/frame, v downward', rectangle: S.rect, region: S.region }
   });
   function applyFields(fields) {
     if (fields && fields.w1 && !fields.passes) { // settings of an earlier version, where unused passes were 0
@@ -55,7 +55,7 @@
     }
   }
   // Calibration belongs to one experiment, so it is not carried over to the next visit
-  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'subU', 'subV', 'streams', 'refVal']);
+  const perExperiment = new Set(['mode', 'refPx', 'refMm', 'dt', 'cMin', 'cMax', 'subU', 'subV', 'streams', 'refVal']);
   const remember = () => {
     try { const f = readSettings().fields; for (const k of perExperiment) delete f[k]; localStorage.setItem(KEY, JSON.stringify(f)); } catch { /* storage unavailable */ }
   };
@@ -89,12 +89,42 @@
     if (changed && notes.length) say(notes.join(' '));
     return !notes.length;
   }
+  /* Measurement mode: "dual" (two images), "single" (two light pulses in one image) or "streak". */
+  const mode = () => $('mode').value;
+  function direction(id) { const a = (num(id) ?? 0) * Math.PI / 180; return [Math.cos(a), -Math.sin(a)]; }
+  function singleSettings() {
+    const even = id => Math.max(8, Math.round((num(id) || 64) / 2) * 2), w1 = even('sgW1'), w2 = Math.min(w1, even('sgW2'));
+    return { windows: [w1, w2, w2], step: clampInt('sgStep', 1, 1024, 16), dMin: Math.max(0, num('sgMin') ?? 4), dMax: num('sgMax') ?? 20, direction: direction('sgDir'), roi: S.roi, subpixel: '3pt', deform: 'spline' };
+  }
+  function streakSettings() {
+    const g = clampInt('skStep', 4, 1024, 32);
+    return { threshold: num('skT'), minLength: Math.max(1, num('skMin') ?? 6), maxLength: num('skMax') ?? 80, diameter: Math.max(1, num('skD') ?? 3), direction: direction('skDir'), spacing: g, radius: Math.max(g / 2, num('skR') ?? 1.5 * g), roi: S.roi };
+  }
+  const modeSettings = () => mode() === 'single' ? singleSettings() : mode() === 'streak' ? streakSettings() : pivSettings();
+  /* Smallest region for an analysis (px). */
+  const minRegion = () => mode() === 'single' ? singleSettings().windows[0] : mode() === 'streak' ? streakSettings().spacing : windowList()[0];
   const pivSettings = () => ({
     windows: windowList(), step: num('step1'), roi: S.roi, subpixel: $('subpixel').value, deform: $('deform').value,
     linearCorrelation: $('linearCorrelation').checked, repeatLastPass: $('repeatLastPass').checked, noAutocorrelation: $('noAutocorrelation').checked
   });
-  /* Time between images A and B in seconds, from milliseconds or from the frame rate. */
-  const timeStep = () => { const v = num('dt'); return !(v > 0) ? null : $('dtUnit').value === 'fps' ? 1 / v : v / 1000; };
+  /* Time between images or pulses, or exposure time, in seconds. */
+  const seconds = (v, u) => u === 'fps' ? 1 / v : v / (u === 'us' ? 1e6 : 1000);
+  const timeStep = () => { const v = num('dt'); return v > 0 ? seconds(v, $('dtUnit').value) : null; };
+  /* Shows the settings of the selected mode. Each mode keeps its own time. */
+  let shownMode = 'dual';
+  function syncMode() {
+    const m = mode();
+    if (m !== shownMode) {
+      S.times[shownMode] = [$('dt').value, $('dtUnit').value];
+      [$('dt').value, $('dtUnit').value] = S.times[m] || ['', m === 'dual' ? 'ms' : 'us'];
+      shownMode = m;
+    }
+    document.querySelectorAll('[data-mode]').forEach(e => { e.hidden = !e.dataset.mode.split(' ').includes(m); });
+    $('dtUnit').options[2].disabled = m !== 'dual';
+    if (m !== 'dual') { if ($('dtUnit').value === 'fps') $('dtUnit').value = 'ms'; $('toggle').setAttribute('aria-pressed', 'false'); }
+    lastUnit = $('dtUnit').value;
+  }
+  let lastUnit = 'ms';
   function calibration() {
     const px = num('refPx'), mm = num('refMm'), dt = timeStep();
     const on = px > 0 && mm > 0 && dt > 0;
@@ -104,7 +134,7 @@
   function validationSettings(pair) {
     const o = {
       medianRadius: +$('medianSize').value, medianThreshold: $('useMedian').checked ? num('median') || 0 : 0, stdThreshold: $('useStd').checked ? num('std') || 0 : 0,
-      minCorrelation: $('useCorr').checked ? num('minCorr') || 0 : 0, secondPeak: $('secondPeak').checked,
+      minCorrelation: $('useCorr').checked && mode() !== 'streak' ? num('minCorr') || 0 : 0, secondPeak: $('secondPeak').checked,
       interpolate: $('interpolate').checked, fillSize: $('fill').value === 'near' ? Math.floor(clampInt('fillSize', 3, 51, 5) / 2) * 2 + 1 : 0, smooth: $('useSmooth').checked ? num('smooth') || 0 : 0, manual: S.deleted.get(pair) || []
     };
     if (S.rect) o.limits = S.rect.map((q, i) => q ?? (i % 2 ? Infinity : -Infinity));
@@ -113,7 +143,7 @@
   }
   /* Result on display: "frame", "mean" (time average), "phase" (phase average) or "ensemble". */
   const view = () => $('view').value;
-  const ensembleMode = () => $('algo').value === 'ensemble';
+  const ensembleMode = () => mode() === 'dual' && $('algo').value === 'ensemble';
   const period = () => clampInt('period', 2, 100000, 8);
   const phase = () => S.pair % period();
   /* Key of the displayed single result in the validation and deletion lists. */
@@ -127,17 +157,17 @@
 
   /* ---------- Images ---------- */
 
-  const pairCount = () => !S.frames.length ? 0 : $('sequence').value === 'series' ? Math.max(0, S.frames.length - 1) : S.frames.length >> 1;
-  const frameIndex = (p, k) => ($('sequence').value === 'series' ? p : 2 * p) + k;
+  const pairCount = () => !S.frames.length ? 0 : mode() !== 'dual' ? S.frames.length : $('sequence').value === 'series' ? Math.max(0, S.frames.length - 1) : S.frames.length >> 1;
+  const frameIndex = (p, k) => mode() !== 'dual' ? p : ($('sequence').value === 'series' ? p : 2 * p) + k;
 
   async function openFrames(frames, { keep } = {}) {
     if (!frames.length) throw new Error('No supported image was found in the selection.');
-    if (frames.length < 2) throw new Error('At least two images are needed for one pair.');
+    if (frames.length < 2 && mode() === 'dual') throw new Error('At least two images are needed for one pair. For a single image, select another measurement mode.');
     stop();
     const get = Images.cached(frames), first = await get(0);
     S.epoch++;
     S.frames = frames; S.get = get; S.noImages = frames.some(f => f.missing); S.size = { w: first.w, h: first.h };
-    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; }
+    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); $('subU').value = $('subV').value = 0; S.times = {}; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; }
     S.view.fit = true;
     resetResults();
     say('');
@@ -214,7 +244,14 @@
     } catch (e) { if (S.busy === token) { stop(); fail(e); } }
   }
 
+  /* Example of the single image modes: a vortex carried by a uniform flow of U px per pulse distance or exposure. */
+  const sample = (kind, U, density, name) => Images.fromMemory([0, 1, 2, 3].map(i => {
+    const flow = (x, y) => { const dx = x - 270 - 60 * i, dy = y - 270, q = dx * dx + dy * dy + 1, t = 0.45 * U * 90 / q * (1 - Math.exp(-q / 6000)) * 1.4; return [U + t * dy, -t * dx]; };
+    return [name + '_' + (i + 1), PIV.synthetic({ w: 720, h: 540, flow, kind, density, diameter: 2.5, noise: 0.03, seed: 11 + i, pad: 60 }).a];
+  }));
   const examples = {
+    single: () => sample('single', 12, 0.012, 'dual_pulse'),
+    streak: () => sample('streak', 30, 0.0011, 'streaks'),
     karman: () => Images.fromUrls([1, 2, 3, 4].map(i => 'examples/karman_0' + i + '.png')),
     synthetic: () => {
       const val = (id, lo, hi, def) => Math.min(hi, Math.max(lo, num(id) ?? def)), w = Math.round(val('synW', 128, 2048, 640)), h = Math.round(val('synH', 128, 2048, 480));
@@ -224,9 +261,10 @@
         rankine: q => q < R ? D * q / R : D * R / q,
         rotation: q => D * q / Math.hypot(w / 2, h / 2)
       }[kind];
-      const flow = swirl ? (x, y) => { const dx = x - w / 2, dy = y - h / 2, q = Math.hypot(dx, dy) || 1e-9, t = swirl(q); return [t * dy / q, -t * dx / q]; } : () => [D, 0];
-      const s = PIV.synthetic({ w, h, flow, density: val('synN', 0.001, 0.2, 0.03), diameter: val('synD', 1, 8, 2.5), noise: val('synNoise', 0, 0.5, 0.03), seed: 7 });
-      return Images.fromMemory([['synthetic_A', s.a], ['synthetic_B', s.b]]);
+      const U = mode() === 'dual' ? 0 : 2 * D; // one image needs a unique flow direction
+      const flow = swirl ? (x, y) => { const dx = x - w / 2, dy = y - h / 2, q = Math.hypot(dx, dy) || 1e-9, t = swirl(q); return [U + t * dy / q, -t * dx / q]; } : () => [D, 0];
+      const s = PIV.synthetic({ w, h, flow, density: val('synN', 0.001, 0.2, 0.03) / (mode() === 'streak' ? 25 : 1), diameter: val('synD', 1, 8, 2.5), noise: val('synNoise', 0, 0.5, 0.03), seed: 7, kind: mode(), pad: 3 * D });
+      return Images.fromMemory(mode() === 'dual' ? [['synthetic_A', s.a], ['synthetic_B', s.b]] : [['synthetic', s.a]]);
     }
   };
 
@@ -301,7 +339,7 @@
 
   async function run(pairs) {
     if (S.busy) return;
-    const piv = pivSettings(), pre = preSettings(), epoch = S.epoch;
+    const m = mode(), piv = modeSettings(), pre = m === 'streak' ? {} : preSettings(), epoch = S.epoch;
     const part = new Map(pairs.map(p => [p, 0])), t0 = performance.now();
     const token = S.busy = { fraction: () => [...part.values()].reduce((a, b) => a + b, 0) / part.size };
     setBusy(); say('');
@@ -316,10 +354,10 @@
         const mask = maskArray(p), enhance = k => ({ ...pre, background: bg && bg[k] });
         let r;
         if (worker) {
-          r = await ask(worker, { cmd: 'pair', a, b, mask, pre: enhance(0), preB: enhance(1), piv }, f => { part.set(p, f); if (S.busy === token) setBusy(); });
+          r = await ask(worker, { cmd: 'frame', mode: m, a, b: m === 'dual' ? b : null, mask, pre: enhance(0), preB: enhance(1), piv }, f => { part.set(p, f); if (S.busy === token) setBusy(); });
         } else {
           await new Promise(q => setTimeout(q, 20));
-          r = PIV.analyze(PIV.preprocess(a, enhance(0)), PIV.preprocess(b, enhance(1)), mask, piv);
+          r = PIV.process(m, PIV.preprocess(a, enhance(0)), PIV.preprocess(b, enhance(1)), mask, piv);
         }
         if (S.busy !== token || S.epoch !== epoch) return;
         part.set(p, 1);
@@ -337,7 +375,7 @@
       const r = S.raw[S.pair], bad = r && r.firstPassRejected > 0.33;
       say(bad
         ? 'The first pass rejected ' + Math.round(100 * r.firstPassRejected) + ' % of the vectors. A larger first window, a shorter time step or denser seeding is recommended.'
-        : 'Finished ' + pairs.length + (pairs.length > 1 ? ' frames' : ' frame') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s.');
+        : 'Finished ' + pairs.length + (pairs.length > 1 ? ' frames' : ' frame') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s.' + (r && r.tx ? ' Streaks in this frame: ' + r.tx.length + '.' : ''));
       refresh();
     } catch (e) {
       if (S.busy === token) { stop(); fail(e); }
@@ -391,7 +429,7 @@
     if ($('view').selectedOptions[0].disabled) $('view').value = 'frame';
     const v = view(), f = v === 'mean' ? averageOf(list) : v === 'phase' ? averageOf(phaseFrames()) : field(resultKey());
     shown = f && physical(f);
-    for (const q of $('quantity').options) q.disabled = /^(std|tke)/.test(q.value) ? !(f && f.varU) : /^unc/.test(q.value) ? !!f && !f.sigU : false;
+    for (const q of $('quantity').options) q.disabled = /^(std|tke)/.test(q.value) ? !(f && f.varU) : /^unc/.test(q.value) ? !!f && !f.sigU : q.value === 'corr' && mode() === 'streak';
     if ($('quantity').selectedOptions[0].disabled) $('quantity').value = 'speed';
   }
   let queued = false;
@@ -437,7 +475,7 @@
     $('imsize').textContent = S.size ? 'Image size: ' + S.size.w + ' x ' + S.size.h + ' px, ' + S.frames.length + ' images.' + (S.noImages ? ' This session was saved without images. Load the images again to repeat the analysis.' : '') : '';
     $('uncNote').textContent = !/^unc/.test($('quantity').value) ? '' : v === 'mean' || v === 'phase'
       ? 'Standard uncertainty of the average: the standard deviation divided by the square root of the number of frames.'
-      : 'Standard uncertainty (one standard deviation) from the correlation statistics of the matched images, after Wieneke (2015). Two or more passes are recommended. Replaced vectors have no value.';
+      : mode() === 'streak' ? 'Standard uncertainty (one standard deviation) from the scatter of the streaks around each grid point. Points with few streaks have no value.' : 'Standard uncertainty (one standard deviation) from the correlation statistics of the matched images, after Wieneke (2015). Two or more passes are recommended. Replaced vectors have no value.';
     $('subText').textContent = 'The subtracted flow is given in ' + unit('u') + '.';
     if ($('list').options.length !== S.frames.length || $('list').dataset.epoch !== String(S.frames.length && S.frames[0].name)) {
       $('list').replaceChildren(...S.frames.map((f, i) => new Option(f.name, i))); $('list').dataset.epoch = S.frames.length ? S.frames[0].name : '';
@@ -446,9 +484,12 @@
     const l = windowList(), c = calibration();
     $('stepText').textContent = 'Vector spacing of the result: ' + (l.length > 1 ? l[l.length - 1] / 2 : num('step1')) + ' px.';
     $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'Region inactive. The full image is analyzed.';
-    const fps = $('dtUnit').value === 'fps', step = timeStep();
-    $('dtLabel').textContent = fps ? 'Frame rate' : 'Time step';
-    $('dtText').textContent = step === null ? (fps ? 'Frame rate of the recording. Images A and B are consecutive frames.' : 'Time between images A and B.') : 'Time between images A and B: ' + fmt(step * 1000) + ' ms' + (fps ? ', for consecutive frames.' : ' (' + fmt(1 / step) + ' frames per second).');
+    const m = mode(), fps = $('dtUnit').value === 'fps', step = timeStep(), what = { dual: 'Time between images A and B', single: 'Time between the two light pulses', streak: 'Exposure time' }[m];
+    $('modeText').textContent = { dual: 'Two images, each with one light pulse. Time series with continuous light also belong here.', single: 'One image that holds both light pulses. The displacement is found by autocorrelation.', streak: 'One image with a long exposure. The length of the particle streaks gives the velocity.' }[m];
+    $('dtLabel').textContent = fps ? 'Frame rate' : m === 'dual' ? 'Time step' : m === 'single' ? 'Pulse distance' : 'Exposure time';
+    $('dtText').textContent = step === null ? (fps ? 'Frame rate of the recording. Images A and B are consecutive frames.' : what + '.') : what + ': ' + fmt(step * 1000) + ' ms' + (m !== 'dual' ? '.' : fps ? ', for consecutive frames.' : ' (' + fmt(1 / step) + ' frames per second).');
+    const sg = singleSettings();
+    $('sgText').textContent = sg.dMax > sg.windows[0] / 2 - 2 ? 'The first area must be more than twice the largest displacement (at least ' + 2 * Math.ceil(sg.dMax + 2) + ' px).' : 'The first area finds the displacement, the final area refines it.';
     $('calText').textContent = c.on ? 'Scale: ' + fmt(c.scale * 1e6) + ' µm/px. One px/frame equals ' + fmt(c.scale / c.dt) + ' m/s.' : 'Results are in pixels per frame until distance and time step are given.';
     $('rangeText').textContent = 'Color bar range, ' + barTitle();
     $('rangeNote').textContent = num('cMin') !== null && num('cMax') !== null && num('cMin') >= num('cMax') ? 'The maximum must be larger than the minimum.' : num('cMin') === null && num('cMax') === null ? 'Automatic range. Type values to fix it.' : 'Empty fields are set automatically.';
@@ -467,7 +508,7 @@
     $('saveAll').disabled = $('saveMatAll').disabled = !S.raw.some(Boolean); $('saveSes').disabled = !n; $('sesImages').disabled = S.noImages;
     $('sesText').textContent = done + ' of ' + n + ' frames are analyzed.';
     $('refVal').disabled = $('refPos').value === 'none'; $('refText').textContent = 'Length (' + unit('u') + '), empty = automatic';
-    $('saveProfile').disabled = !(shown && S.line);
+    $('saveProfile').disabled = !(shown && S.line); $('saveStreaks').disabled = !(S.raw[S.pair] && S.raw[S.pair].tx);
     setBusy();
   }
 
@@ -477,7 +518,7 @@
   let backdrop = null, backdropKey = '';
   async function loadBackdrop() {
     if (!S.frames.length) return;
-    const i = frameIndex(S.pair, side()), pre = $('showPre').checked ? preSettings() : null;
+    const i = frameIndex(S.pair, side()), pre = $('showPre').checked ? mode() === 'streak' ? {} : preSettings() : null;
     const key = S.epoch + '|' + i + '|' + JSON.stringify(pre) + $('background').checked;
     if (key === backdropKey) return;
     backdropKey = key;
@@ -613,6 +654,12 @@
       c.strokeStyle = $('colStream').value; c.lineWidth = 1.6 * px; c.stroke();
     }
     const path = (pts, close) => { c.beginPath(); pts.forEach(p => c.lineTo(X(p[0] + 0.5), Y(p[1] + 0.5))); if (close) c.closePath(); };
+    const seen = view() === 'frame' && mode() === 'streak' && $('skShow').checked && S.raw[S.pair];
+    if (seen && seen.tx) {
+      c.beginPath();
+      seen.tx.forEach((x, i) => { const y = seen.ty[i], u = seen.tu[i] / 2, v = seen.tv[i] / 2; c.moveTo(X(x - u + 0.5), Y(y - v + 0.5)); c.lineTo(X(x + u + 0.5), Y(y + v + 0.5)); });
+      c.strokeStyle = $('skColor').value; c.lineWidth = 1.5 * px; c.stroke();
+    }
     const single = view() === 'frame', auto = single && S.autoMasks.get(S.pair);
     if (auto) {
       if (autoLayer.runs !== auto) {
@@ -766,7 +813,7 @@
       const [a, b] = [d[0], d[d.length - 1]], L = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (t === 'roi') {
         const x = inX(Math.min(a[0], b[0])), y = inY(Math.min(a[1], b[1])), w = inX(Math.max(a[0], b[0])) - x, h = inY(Math.max(a[1], b[1])) - y;
-        if (Math.min(w, h) < windowList()[0]) { setTool(t); return say('The region must be at least as large as the first window (' + windowList()[0] + ' px).', true); }
+        if (Math.min(w, h) < minRegion()) { setTool(t); return say('The region must be at least as large as the first window (' + minRegion() + ' px).', true); }
         S.roi = [x, y, w, h];
       }
       if (t === 'scale' && L > 2) { S.scaleLine = [a, b]; $('refPx').value = +L.toFixed(2); S.valid.clear(); }
@@ -1126,6 +1173,11 @@
     return save(stem() + '.mat', MatFile.file(matVariables([[v === 'phase' ? phase() + 1 : v === 'frame' ? S.pair + 1 : 0, f, raw, resultKey()]], true)));
   });
   $('saveMatAll').onclick = exporting(() => save(view() === 'phase' ? 'piv_all_phases.mat' : 'piv_all_frames.mat', MatFile.file(matVariables(allResults().map(([n, f, raw]) => [n, f, raw && masked(raw, n - 1), n - 1]), false))));
+  $('saveStreaks').onclick = exporting(() => {
+    const t = S.raw[S.pair], c = calibration(), [ku, kv] = velocityScale(), o = c.origin || [0, c.yUp ? c.height - 1 : 0], L = c.on ? 'm' : 'px', un = unit('u');
+    return save(stem() + '_streaks.csv', csv([['x [' + L + ']', 'y [' + L + ']', 'u [' + un + ']', 'v [' + un + ']', 'speed [' + un + ']', 'path length [px]', 'streak width [px]'],
+      ...Array.from(t.tx, (x, i) => { const len = Math.hypot(t.tu[i], t.tv[i]); return [(x - o[0]) * c.scale, (c.yUp ? -1 : 1) * (t.ty[i] - o[1]) * c.scale, t.tu[i] * ku, t.tv[i] * kv, len * ku, len, t.tw[i]].map(n7); })]));
+  });
   $('saveProfile').onclick = exporting(() => {
     const L = calibration().on ? 'm' : 'px';
     return save(stem() + '_profile.csv', csv([['distance [' + L + ']', ...head().slice(2, -1)], ...profile().map(e => [n7(e.s), ...cols.map(k => n7(e.at(k)))])]));
@@ -1161,7 +1213,10 @@
   const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite), pointList = (P, n) => Array.isArray(P) && P.length >= n && P.every(point) ? P : null;
   function applySettings(o) {
     if (!o || !o.fields || typeof o.fields !== 'object') throw new Error('This file does not contain settings of this program.');
-    applyFields(o.fields); checkPasses();
+    applyFields(o.fields.mode ? o.fields : { ...o.fields, mode: 'dual' }); checkPasses();
+    const list = o.times && typeof o.times === 'object' ? o.times : {};
+    S.times = Object.fromEntries(['dual', 'single', 'streak'].filter(m => Array.isArray(list[m])).map(m => [m, [String(list[m][0]), String(list[m][1])]]));
+    shownMode = mode(); syncMode();
     const r = o.roi;
     S.roi = Array.isArray(r) && r.length === 4 && r.every(q => Number.isInteger(q) && q >= 0) && S.size && r[0] + r[2] <= S.size.w && r[1] + r[3] <= S.size.h ? r : null;
     S.masks = Array.isArray(o.masks) ? o.masks.filter(m => pointList(m, 3)) : [];
@@ -1195,6 +1250,8 @@
     try {
       say('Loading the session.');
       const { header: o, raw, ensemble, frames } = await Session.unpack(file);
+      const m = o.settings && o.settings.fields && o.settings.fields.mode;
+      $('mode').value = ['single', 'streak'].includes(m) ? m : 'dual'; syncMode();
       await openFrames(frames);
       $('example').value = '';
       applySettings(o.settings);
@@ -1224,8 +1281,21 @@
   $('files').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) open(f); };
   $('stage').addEventListener('dragover', e => e.preventDefault());
   $('stage').addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) open([...e.dataTransfer.files]); });
-  async function openExample(name) { await openFrames(examples[name]()); await run([0]); }
-  $('example').onchange = e => { if (e.target.value) { $('sequence').value = 'pairs'; openExample(e.target.value).catch(fail); } };
+  /* Settings that belong to the built-in examples. The scale and the times are typical values of an air flow. */
+  const exampleSettings = {
+    single: { sgW1: 64, sgW2: 48, sgStep: 16, sgMin: 5, sgMax: 26, sgDir: 0, refPx: 720, refMm: 144, dt: 400, dtUnit: 'us' },
+    streak: { skT: '', skMin: 8, skMax: 70, skD: 3, skDir: 0, skStep: 32, skR: 48, refPx: 720, refMm: 144, dt: 1, dtUnit: 'ms' }
+  };
+  async function openExample(name) {
+    if (name !== 'synthetic') $('mode').value = exampleSettings[name] ? name : 'dual';
+    $('sequence').value = 'pairs'; syncMode();
+    await openFrames(examples[name]());
+    for (const [id, v] of Object.entries(exampleSettings[name] || {})) $(id).value = v;
+    lastUnit = $('dtUnit').value;
+    await run([0]);
+  }
+  $('example').onchange = e => { if (e.target.value) openExample(e.target.value).catch(fail); };
+  $('mode').addEventListener('change', () => { syncMode(); clearFrameMasks(); resetResults(); say(S.frames.length ? 'Check the settings of this mode, then select Analyze.' : 'Select Load images to start.'); });
   $('sequence').addEventListener('change', () => { clearFrameMasks(); resetResults(); });
   $('pair').oninput = e => { S.pair = +e.target.value; refresh(); };
   document.querySelectorAll('[data-tool]').forEach(b => { b.setAttribute('aria-pressed', false); b.onclick = () => { if (S.size) setTool(b.dataset.tool); }; });
@@ -1243,16 +1313,16 @@
   $('lineClear').onclick = () => { S.line = null; refresh(); };
   $('areaClear').onclick = () => { S.area = null; refresh(); };
   $('clearAll').onclick = resetResults;
-  // A new unit keeps the same time step, so the typed value is converted
-  $('dtUnit').addEventListener('change', () => { const v = num('dt'); if (v > 0) $('dt').value = +(1000 / v).toPrecision(12); });
+  // A new unit keeps the same time, so the typed value is converted
+  $('dtUnit').addEventListener('change', () => { const v = num('dt'), u = $('dtUnit').value; if (v > 0) { const t = seconds(v, lastUnit); $('dt').value = +(u === 'fps' ? 1 / t : t * (u === 'us' ? 1e6 : 1000)).toPrecision(12); } lastUnit = u; });
   $('calClear').onclick = () => { for (const id of ['refPx', 'refMm', 'dt']) $(id).value = ''; S.scaleLine = null; S.valid.clear(); refresh(); };
   $('autoScale').onclick = () => { $('cMin').value = $('cMax').value = ''; refresh(); };
   $('meanU').onclick = () => { $('subU').value = +((num('subU') || 0) + PIV.meanStd(shown.u).mean).toPrecision(5); refresh(); };
   $('meanV').onclick = () => { $('subV').value = +((num('subV') || 0) + PIV.meanStd(shown.v).mean).toPrecision(5); refresh(); };
   $('toggle').onclick = () => { $('toggle').setAttribute('aria-pressed', !side()); refresh(); };
-  $('list').onchange = e => { const i = +e.target.value, s = $('sequence').value === 'series'; S.pair = Math.min(pairCount() - 1, s ? i : i >> 1); $('toggle').setAttribute('aria-pressed', String(s ? i > S.pair : i % 2 === 1)); refresh(); };
+  $('list').onchange = e => { const i = +e.target.value, s = $('sequence').value === 'series'; const one = mode() !== 'dual'; S.pair = Math.min(pairCount() - 1, s || one ? i : i >> 1); $('toggle').setAttribute('aria-pressed', String(!one && (s ? i > S.pair : i % 2 === 1))); refresh(); };
   $('synMake').onclick = () => { $('sequence').value = 'pairs'; openFrames(examples.synthetic()).then(() => say('Synthetic images created. Select Analyze to process them.')).catch(fail); };
-  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.noImages = false; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
+  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.noImages = false; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); S.times = {}; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
 
   /* ---------- Menu bar and panels ---------- */
 
@@ -1278,13 +1348,13 @@
   const displayIds = new Set(['quantity', 'plotType', 'refPos', 'refVal', 'fontSize', 'fontName', 'figWidth', 'figDpi', 'sesImages', 'lines', 'levels', 'colLines', 'barPos', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'view', 'period', 'maskScope', 'subU', 'subV', 'histSel', 'bins']);
   $('side').addEventListener('change', e => {
     const id = e.target.id;
-    if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;
+    if (e.target.type === 'file' || ['example', 'mode', 'sequence', 'list', 'pair'].includes(id)) { if (id === 'mode') remember(); return; }
     if (id.startsWith('syn')) return remember();
     if (/^am[A-Z]/.test(id)) { remember(); if (S.autoMasks.has(S.pair)) makeAutoMasks([S.pair]); return; } // keeps the visible mask up to date
     if (id === 'quantity') $('cMin').value = $('cMax').value = '';
     const passesOk = /^(passes|w[1-4]|step1)$/.test(id) ? checkPasses(id) : true;
-    if (passesOk && analysisIds.has(id) && anyResult()) say('Select Analyze to apply the changed settings.');
-    if (!displayIds.has(id)) S.valid.clear();
+    if (passesOk && (analysisIds.has(id) || /^(sg|sk)(?!Show|Color)[A-Z]/.test(id)) && anyResult()) say('Select Analyze to apply the changed settings.');
+    if (!displayIds.has(id) && !/^sk(Show|Color)$/.test(id)) S.valid.clear();
     remember(); refresh();
   });
   const watch = new ResizeObserver(() => { draw(); charts(); plotDraw(); });
@@ -1299,6 +1369,6 @@
     return [Object.assign(document.createElement('dt'), { textContent: k }), dd];
   }));
 
-  checkPasses(); openPanel('images'); probe([-1e9, -1e9]);
+  checkPasses(); syncMode(); openPanel('images'); probe([-1e9, -1e9]);
   openExample('karman').catch(fail);
 }

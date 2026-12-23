@@ -68,3 +68,4 @@ svg{display:block;width:100%;height:170px}svg text{font:13px Inter,system-ui,san
 a{color:var(--link)}
 @media(max-width:760px){body{height:auto}main{grid-template-columns:minmax(0,1fr)}#stage{order:-1;height:52vh}#side{border:0}#side>.panel{min-height:0}.brand{padding-top:10px;width:100%}.menu button{padding:6px 9px}}
 #viewRow{margin-bottom:8px}#viewRow[hidden]{display:none}
+div[data-mode]{display:contents}

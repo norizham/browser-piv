@@ -28,15 +28,18 @@
   <form id="side" autocomplete="off">
     <section class="panel" data-panel="images" hidden>
       <h2>Input data</h2>
+      <label for="mode">Measurement mode</label><select id="mode"><option value="dual">Dual frame, dual pulse</option><option value="single">Single frame, dual pulse</option><option value="streak">Streak velocimetry</option></select>
+      <p class="note" id="modeText"></p>
       <label class="file primary" for="files">Load images<input id="files" type="file" multiple accept="image/*,.tif,.tiff,.bmp"></label>
       <p class="note">Supported formats are TIFF (8 and 16 bit, multi-page), PNG, JPEG and BMP. Files stay on this computer and can also be dropped on the viewer.</p>
-      <label for="sequence">Sequencing style</label><select id="sequence"><option value="pairs">Pairwise: 1-2, 3-4, 5-6</option><option value="series">Time-resolved: 1-2, 2-3, 3-4</option></select>
+      <div data-mode="dual"><label for="sequence">Sequencing style</label><select id="sequence"><option value="pairs">Pairwise: 1-2, 3-4, 5-6</option><option value="series">Time-resolved: 1-2, 2-3, 3-4</option></select></div>
       <label for="list">Image list</label><select id="list" size="4"></select>
       <p class="note" id="imsize"></p>
-      <label for="example">Example data</label><select id="example"><option value="">Choose an example</option><option value="karman">Vortex street (PIVlab example)</option><option value="synthetic">Synthetic particle images</option></select>
+      <label for="example">Example data</label><select id="example"><option value="">Choose an example</option><option value="karman">Vortex street (PIVlab example)</option><option value="single">Dual pulse in one image: vortex in a flow</option><option value="streak">Particle streaks: vortex in a flow</option><option value="synthetic">Synthetic particle images</option></select>
     </section>
     <section class="panel" data-panel="pre" hidden>
       <h2>Image pre-processing</h2>
+      <p class="note" data-mode="streak">Streak velocimetry uses the original brightness. Only the background subtraction applies.</p>
       <label class="check"><input type="checkbox" id="clahe" checked>Contrast limited adaptive histogram equalization (CLAHE)</label>
       <label for="claheSize">Window size (px)</label><input type="number" id="claheSize" value="64" min="8" max="512">
       <label class="check"><input type="checkbox" id="highpass">High-pass</label>
@@ -72,6 +75,7 @@
     </section>
     <section class="panel" data-panel="piv" hidden>
       <h2>PIV settings</h2>
+      <div data-mode="dual">
       <label for="algo">PIV algorithm</label><select id="algo"><option value="fft">Fast Fourier transform (FFT) window deformation</option><option value="ensemble">Ensemble correlation</option></select><p class="note" id="algoText"></p>
       <label for="passes">Number of passes</label><select id="passes"><option>1</option><option>2</option><option selected>3</option><option>4</option></select>
       <div class="passes"><span class="pass head"><span></span><span>Interrogation area (px)</span><span>Step (px)</span></span><span id="passRow1" class="pass"><label for="w1">Pass 1</label><input type="number" id="w1" value="64" min="8" max="1024" step="2"><input type="number" id="step1" value="32" min="1" max="1024" aria-label="Step of pass 1 (px)"></span><span id="passRow2" class="pass"><label for="w2">Pass 2</label><input type="number" id="w2" value="32" min="8" max="1024" step="2"><output id="step2">16</output></span><span id="passRow3" class="pass"><label for="w3">Pass 3</label><input type="number" id="w3" value="16" min="8" max="1024" step="2"><output id="step3">8</output></span><span id="passRow4" class="pass"><label for="w4">Pass 4</label><input type="number" id="w4" value="16" min="8" max="1024" step="2"><output id="step4">8</output></span></div>
@@ -81,6 +85,27 @@
       <label for="deform">Window deformation interpolator</label><select id="deform"><option value="linear">Linear</option><option value="spline">Spline</option></select>
       <label class="check"><input type="checkbox" id="linearCorrelation">Linear correlation in the last pass</label>
       <label class="check"><input type="checkbox" id="noAutocorrelation">Disable auto-correlation</label>
+      </div>
+      <div data-mode="single" hidden>
+      <div class="two"><span><label for="sgW1">First area (px)</label><input type="number" id="sgW1" value="64" min="8" max="1024" step="2"></span><span><label for="sgW2">Final area (px)</label><input type="number" id="sgW2" value="48" min="8" max="1024" step="2"></span></div>
+      <p class="note" id="sgText"></p>
+      <label for="sgStep">Vector spacing (px)</label><input type="number" id="sgStep" value="16" min="1" max="1024">
+      <div class="two"><span><label for="sgMin">Smallest displacement (px)</label><input type="number" id="sgMin" value="4" min="0" step="any"></span><span><label for="sgMax">Largest displacement (px)</label><input type="number" id="sgMax" value="20" min="1" step="any"></span></div>
+      <p class="note">The smallest displacement must be larger than the particle image diameter.</p>
+      <label for="sgDir">Main flow direction (°)</label><input type="number" id="sgDir" value="0" min="-360" max="360" step="any">
+      <p class="note">0 right, 90 up, 180 left, 270 down. One image does not show which pulse came first, so all vectors point to this side.</p>
+      </div>
+      <div data-mode="streak" hidden>
+      <label for="skT">Brightness threshold (0 to 1)</label><input type="number" id="skT" min="0" max="1" step="any" placeholder="automatic">
+      <p class="note">Height above the local background. Leave empty for the automatic value.</p>
+      <div class="two"><span><label for="skMin">Shortest path (px)</label><input type="number" id="skMin" value="6" min="1" step="any"></span><span><label for="skMax">Longest path (px)</label><input type="number" id="skMax" value="80" min="1" step="any"></span></div>
+      <label for="skD">Particle image diameter (px)</label><input type="number" id="skD" value="3" min="1" step="any">
+      <p class="note">The path is the streak length without the particle diameter. The diameter is also used to leave out crossing streaks.</p>
+      <label for="skDir">Main flow direction (°)</label><input type="number" id="skDir" value="0" min="-360" max="360" step="any">
+      <p class="note">0 right, 90 up, 180 left, 270 down. A streak does not show its start, so all vectors point to this side.</p>
+      <div class="two"><span><label for="skStep">Grid spacing (px)</label><input type="number" id="skStep" value="32" min="4" max="1024"></span><span><label for="skR">Averaging radius (px)</label><input type="number" id="skR" value="48" min="2" step="any"></span></div>
+      <div class="two"><label class="check"><input type="checkbox" id="skShow" checked>Show streaks</label><input type="color" id="skColor" value="#ff5bd0" aria-label="Streak color"></div>
+      </div>
     </section>
     <section class="panel" data-panel="analyze" hidden>
       <h2>Analyze</h2>
@@ -112,7 +137,7 @@
       <h2>Calibration</h2>
       <button type="button" data-tool="scale">Select reference distance</button>
       <div class="two"><span><label for="refPx">Reference distance (px)</label><input type="number" id="refPx" value="" min="0" step="any"></span><span><label for="refMm">Real distance (mm)</label><input type="number" id="refMm" value="" min="0" step="any"></span></div>
-      <div class="two"><span><label for="dt" id="dtLabel">Time step</label><input type="number" id="dt" value="" min="0" step="any"></span><span><label for="dtUnit">Unit</label><select id="dtUnit"><option value="ms">ms</option><option value="fps">fps</option></select></span></div>
+      <div class="two"><span><label for="dt" id="dtLabel">Time step</label><input type="number" id="dt" value="" min="0" step="any"></span><span><label for="dtUnit">Unit</label><select id="dtUnit"><option value="ms">ms</option><option value="us">µs</option><option value="fps">fps</option></select></span></div>
       <p class="note" id="dtText"></p>
       <p class="note" id="calText"></p>
       <label for="yAxis">y increases towards the</label><select id="yAxis"><option value="up">top</option><option value="down">bottom</option></select>
@@ -189,6 +214,8 @@
     </section>
     <section class="panel" data-panel="synth" hidden>
       <h2>Particle image generation</h2>
+      <p class="note" data-mode="single streak">The images follow the measurement mode. A uniform flow to the right is added to vortex and rotation, so that the flow direction is unique.</p>
+      <p class="note" data-mode="streak">Streaks cover more of the image, so 1/25 of the particle density is used.</p>
       <label for="synFlow">Flow simulation</label><select id="synFlow"><option value="oseen">Hamel-Oseen vortex</option><option value="rankine">Rankine vortex</option><option value="shift">Linear shift</option><option value="rotation">Rotation</option></select>
       <label for="synDisp">Maximum displacement (px)</label><input type="number" id="synDisp" value="5" min="0" max="30" step="0.5">
       <label for="synCore">Core radius (px)</label><input type="number" id="synCore" value="70" min="5" max="500">
@@ -207,6 +234,7 @@
       <h3>Data</h3>
       <button type="button" id="saveCsv">Text file, current frame (CSV)</button>
       <button type="button" id="saveAll">Text file, all frames (CSV)</button>
+      <button type="button" id="saveStreaks" data-mode="streak">Text file, single streaks (CSV)</button>
       <button type="button" id="saveMat">MATLAB file, current frame (MAT)</button>
       <button type="button" id="saveMatAll">MATLAB file, all frames (MAT)</button>
       <button type="button" id="saveTec">Tecplot file, current frame</button>
@@ -249,7 +277,7 @@
       <dl id="probe"></dl>
       <div id="viewRow" hidden><label for="view">Result</label><select id="view"><option value="frame">Single frame</option><option value="mean">Time average</option><option value="phase">Phase average</option><option value="ensemble">Ensemble correlation</option></select></div>
       <label for="pair" id="pairText">Frame</label><input type="range" id="pair" min="0" max="0" value="0">
-      <div class="row"><button type="button" id="toggle" aria-pressed="false">Toggle A/B</button><button type="button" id="zoomFit">Fit view</button><button type="button" id="zoomIn">Zoom in</button><button type="button" id="zoomOut">Zoom out</button></div>
+      <div class="row"><button type="button" data-mode="dual" id="toggle" aria-pressed="false">Toggle A/B</button><button type="button" id="zoomFit">Fit view</button><button type="button" id="zoomIn">Zoom in</button><button type="button" id="zoomOut">Zoom out</button></div>
     </section>
   </form>
   <section id="stage"><canvas id="canvas" tabindex="0" aria-label="Image and velocity field viewer"></canvas>

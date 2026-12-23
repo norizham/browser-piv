@@ -950,6 +950,212 @@
     return { ...next, u: map(f.u), v: map(f.v) };
   }
 
+  /* ---------- Single frame, dual pulse ---------- */
+
+  /*
+   * Displacement between two light pulses recorded in one image. The first pass searches the
+   * autocorrelation for the peak between dMin and dMax in the half plane of the main flow direction.
+   * Later passes correlate two copies of the image that are moved by half the displacement each,
+   * so smaller windows can be used. o: windows, step (last pass), dMin, dMax, direction [x, y] in image axes (y down).
+   */
+  function analyzeSingle(img, mask, o, progress) {
+    const roi = o.roi || [0, 0, img.w, img.h], [rx, ry, W, H] = roi, windows = o.windows, passes = windows.length, [ex, ey] = o.direction;
+    if (windows.some(q => !(q >= 8) || q % 2)) throw new Error('Interrogation areas must be even numbers of at least 8 px.');
+    if (W < windows[0] || H < windows[0]) throw new Error('The analysis region is smaller than the first interrogation window (' + windows[0] + ' px).');
+    if (!(o.dMax > o.dMin)) throw new Error('The largest displacement must be larger than the smallest displacement.');
+    if (o.dMax > windows[0] / 2 - 2) throw new Error('The first interrogation area must be more than twice the largest displacement (at least ' + 2 * Math.ceil(o.dMax + 2) + ' px).');
+    const P = Math.ceil(windows[0] / 2 + o.dMax), A = padded(img, roi, P).data, w = W + 2 * P, h = H + 2 * P, sample = makeSampler(A, w, h, o.deform), res = new Float64Array(3);
+    let u = null, v = null, xs, ys, out;
+    for (let pass = 0; pass < passes; pass++) {
+      const ia = windows[pass], last = pass === passes - 1, step = last ? o.step : ia / 2, N2 = ia * ia, c = ia / 2;
+      const count = N => Math.max(1, Math.floor((N - ia) / step) + 1), first = N => P + Math.floor((N - ia - (count(N) - 1) * step) / 2);
+      const gx = { first: first(W), count: count(W) }, gy = { first: first(H), count: count(H) }, nx = gx.count, ny = gy.count, n = nx * ny;
+      const nxs = Float64Array.from({ length: nx }, (_, i) => gx.first + i * step + c), nys = Float64Array.from({ length: ny }, (_, i) => gy.first + i * step + c);
+      if (u) {
+        const f = validate(u, v, xs.length, ys.length, { stdThreshold: 6, medianThreshold: 3 });
+        if (countNaN(f.u) === f.u.length) throw new Error('No displacement was found. Check the displacement range, the main flow direction and the size of the interrogation area.');
+        [u, v] = [f.u, f.v].map(a => resample(smoothn(inpaint(a, xs.length, ys.length), xs.length, ys.length, last ? undefined : 1), xs, ys, nxs, nys));
+      }
+      xs = nxs; ys = nys;
+      const cw = (nx - 1) * step + ia, ch = (ny - 1) * step + ia, half = (a, q) => a.map(z => z * q);
+      const I = u ? warp(sample, gx, gy, half(u, -0.5), half(v, -0.5), step, cw, ch) : null, J = u ? warp(sample, gx, gy, half(u, 0.5), half(v, 0.5), step, cw, ch) : null;
+      const correlate = makeCorrelator(ia, false), wa = new Float64Array(N2), wb = new Float64Array(N2), R = new Float64Array(N2);
+      const nu = new Float64Array(n).fill(NaN), nv = new Float64Array(n).fill(NaN), corr = new Float64Array(n), type = new Uint8Array(n).fill(1);
+      for (let k = 0; k < n; k++) {
+        const X = k % nx * step, Y = ((k / nx) | 0) * step;
+        if (progress && k % nx === 0) progress((pass + k / n) / passes);
+        if (mask && mask[Math.min(img.h - 1, Math.round(ys[(k / nx) | 0] - P + ry)) * img.w + Math.min(img.w - 1, Math.round(xs[k % nx] - P + rx))]) { type[k] = 0; continue; }
+        let ma = 0, mb = 0;
+        for (let y = 0; y < ia; y++) for (let x = 0; x < ia; x++) {
+          const i = y * ia + x;
+          wa[i] = I ? I[(Y + y) * cw + X + x] : A[(Y + y + gy.first) * w + X + x + gx.first];
+          wb[i] = J ? J[(Y + y) * cw + X + x] : wa[i];
+          ma += wa[i]; mb += wb[i];
+        }
+        if (ma !== ma || mb !== mb) continue;
+        ma /= N2; mb /= N2;
+        let ab = 0, aa = 0, bb = 0;
+        for (let i = 0; i < N2; i++) { const p = wa[i] -= ma, q = wb[i] -= mb; ab += p * q; aa += p * p; bb += q * q; }
+        if (!(aa * bb > 0)) continue;
+        correlate(wa, wb, R);
+        let lo = Infinity, best = -1;
+        for (let i = 0; i < N2; i++) if (R[i] < lo) lo = R[i];
+        // Only local maxima count, so the flank of the central peak is not taken for a displacement
+        const limit = u ? Math.min(c - 2, Math.max(2, Math.min(ia / 3, Math.hypot(u[k], v[k]) / 2))) : 0;
+        for (let y = 1; y < ia - 1; y++) for (let x = 1; x < ia - 1; x++) {
+          const dx = x - c, dy = y - c, i = y * ia + x, q = R[i];
+          if (best >= 0 && q <= R[best]) continue;
+          if (u) { if (dx * dx + dy * dy > limit * limit) continue; } else {
+            const d = Math.hypot(dx, dy);
+            if (d < o.dMin - 0.5 || d > o.dMax + 0.5 || !(dx * ex + dy * ey > 0)) continue;
+          }
+          if (q < R[i - 1] || q < R[i + 1] || q < R[i - ia] || q < R[i + ia] || q < R[i - ia - 1] || q < R[i - ia + 1] || q < R[i + ia - 1] || q < R[i + ia + 1]) continue;
+          best = i;
+        }
+        if (best < 0) continue;
+        corr[k] = u ? ab / Math.sqrt(aa * bb) : R[best] / R[c * ia + c];
+        for (let i = 0; i < N2; i++) R[i] = R[i] - lo + 1e-12;
+        subpixel(R, ia, best % ia, (best / ia) | 0, o.subpixel, res);
+        const du = (u ? u[k] : 0) + res[0], dv = (v ? v[k] : 0) + res[1], d = Math.hypot(du, dv);
+        if (d < o.dMin - 1 || d > o.dMax + 1) continue;
+        nu[k] = du; nv[k] = dv;
+      }
+      u = nu; v = nv; out = { w: nx, h: ny, window: ia, step, corr, type };
+    }
+    return { ...out, x: xs.map(q => q - P + rx), y: ys.map(q => q - P + ry), u, v, firstPassRejected: null };
+  }
+
+  /* ---------- Particle streaks ---------- */
+
+  /*
+   * Finds particle streaks and measures the path length during the exposure. A streak is a line of length L
+   * blurred by the particle image. The second moments of its brightness are L^2/12 + s^2 along and s^2 across the
+   * line (s: width of the particle image), so L follows without the particle diameter that the visible length includes.
+   * o: threshold (above the background, 0 to 1, null = automatic), minLength, maxLength, diameter (px), direction [x, y], roi.
+   */
+  function findStreaks(img, mask, o) {
+    const { w, h, data } = img, [rx, ry, W, H] = o.roi || [0, 0, w, h], [ex, ey] = o.direction, D = o.diameter;
+    // Local background: mean brightness around each pixel, first with all pixels, then without the streaks
+    const size = 2 * Math.round(Math.max(24, 1.5 * D)) + 1, thin = a => a.length > 2e5 ? a.filter((_, i) => i % 7 === 0) : a;
+    let back = boxMean(data, w, h, size, true), signal = data.map((q, i) => q - back[i]);
+    const middle = percentile(thin(signal), 0.5), noise = 1.4826 * percentile(thin(signal).map(q => Math.abs(q - middle)), 0.5);
+    const threshold = o.threshold ?? Math.max(4 * noise, 0.2 * percentile(thin(signal), 0.998), 0.004);
+    const free = dilate(signal.map(q => q > threshold ? 1 : 0), w, h, Math.max(2, 1.2 * D)).map(q => 1 - q), share = boxMean(free, w, h, size, true);
+    back = boxMean(data.map((q, i) => free[i] ? q : 0), w, h, size, true).map((q, i) => share[i] > 0.02 ? q / share[i] : back[i]);
+    signal = data.map((q, i) => q - back[i]);
+    const label = new Int32Array(w * h), out = { x: [], y: [], u: [], v: [], width: [] }, rejected = { border: 0, length: 0, overlap: 0 }, stack = [];
+    const margin = Math.max(2, Math.ceil(D * 0.8));
+    let id = 0;
+    const parts = [];
+    for (let y = ry; y < ry + H; y++) for (let x = rx; x < rx + W; x++) {
+      const i = y * w + x;
+      if (label[i] || !(signal[i] > threshold) || (mask && mask[i])) continue;
+      const c = { id: ++id, n: 0, x0: x, x1: x, y0: y, y1: y, cut: false };
+      label[i] = id; stack.push(i);
+      while (stack.length) {
+        const p = stack.pop(), a = p % w, b = (p - a) / w;
+        c.n++; c.x0 = Math.min(c.x0, a); c.x1 = Math.max(c.x1, a); c.y0 = Math.min(c.y0, b); c.y1 = Math.max(c.y1, b);
+        if (a <= rx || b <= ry || a >= rx + W - 1 || b >= ry + H - 1) c.cut = true;
+        for (let q = Math.max(ry, b - 1); q <= Math.min(ry + H - 1, b + 1); q++) for (let r = Math.max(rx, a - 1); r <= Math.min(rx + W - 1, a + 1); r++) {
+          const j = q * w + r;
+          if (mask && mask[j]) { c.cut = true; continue; }
+          if (!label[j] && signal[j] > threshold) { label[j] = id; stack.push(j); }
+        }
+      }
+      parts.push(c);
+    }
+    for (const c of parts) {
+      if (c.n < 4) continue;
+      if (c.cut) { rejected.border++; continue; }
+      // Pixels of the streak and of a margin around it, without pixels next to other streaks
+      const x0 = Math.max(0, c.x0 - margin), x1 = Math.min(w - 1, c.x1 + margin), y0 = Math.max(0, c.y0 - margin), y1 = Math.min(h - 1, c.y1 + margin), bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      const own = new Uint8Array(bw * bh), other = new Uint8Array(bw * bh);
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const l = label[y * w + x], j = (y - y0) * bw + x - x0; if (l === c.id) own[j] = 1; else if (l) other[j] = 1; }
+      const near = distance2(own, bw, bh), foreign = distance2(other, bw, bh);
+      const moments = use => {
+        let m = 0, sx = 0, sy = 0, xx = 0, yy = 0, xy = 0;
+        for (let j = 0; j < own.length; j++) {
+          if (!own[j] && (near[j] > margin * margin || foreign[j] <= near[j])) continue;
+          const x = j % bw, y = (j / bw) | 0, q = signal[(y0 + y) * w + x0 + x];
+          if (use && !use(x, y)) continue;
+          m += q; sx += q * x; sy += q * y; xx += q * x * x; yy += q * y * y; xy += q * x * y;
+        }
+        const cx = sx / m, cy = sy / m, a = xx / m - cx * cx, b = yy / m - cy * cy, d = xy / m - cx * cy, r = Math.hypot((a - b) / 2, d);
+        return { cx, cy, big: (a + b) / 2 + r, small: (a + b) / 2 - r, angle: Math.atan2(2 * d, a - b) / 2 };
+      };
+      let m = moments();
+      const L0 = Math.sqrt(12 * (m.big - m.small));
+      if (!(L0 > 0)) { rejected.length++; continue; }
+      // Second evaluation in a box along the streak, which leaves out most of the noise
+      const ca = Math.cos(m.angle), sa = Math.sin(m.angle), a0 = L0 / 2 + D, b0 = 1.2 * D, k = m;
+      m = moments((x, y) => { const p = (x - k.cx) * ca + (y - k.cy) * sa, q = (y - k.cy) * ca - (x - k.cx) * sa; return Math.abs(p) <= a0 && Math.abs(q) <= b0; });
+      const L = Math.sqrt(12 * (m.big - m.small)), width = 4 * Math.sqrt(Math.max(0, m.small));
+      if (!(L >= o.minLength && L <= o.maxLength)) { rejected.length++; continue; }
+      // Crossing or touching streaks are wider or larger than one streak
+      if (k.small > (0.6 * D) ** 2 || width > 1.8 * D || c.n > 2.2 * D * (L + 2 * D)) { rejected.overlap++; continue; }
+      const s = Math.cos(m.angle) * ex + Math.sin(m.angle) * ey < 0 ? -1 : 1;
+      out.x.push(x0 + m.cx); out.y.push(y0 + m.cy); out.u.push(s * L * Math.cos(m.angle)); out.v.push(s * L * Math.sin(m.angle)); out.width.push(width);
+    }
+    return { ...Object.fromEntries(Object.entries(out).map(([q, a]) => [q, Float64Array.from(a)])), rejected, threshold };
+  }
+
+  /*
+   * Streaks on a regular grid. Every node is a fit of the streaks within the radius, with Gaussian weights:
+   * a plane with six or more streaks, otherwise the mean. o: see findStreaks, spacing and radius in px.
+   */
+  function analyzeStreaks(img, mask, o) {
+    const t = findStreaks(img, mask, o), [rx, ry, W, H] = o.roi || [0, 0, img.w, img.h], g = o.spacing, R = o.radius, w = Math.max(1, Math.floor(W / g)), h = Math.max(1, Math.floor(H / g)), n = w * h;
+    if (!t.x.length) throw new Error('No streak was found. Check the brightness threshold, the streak lengths and the particle diameter.');
+    const x = Float64Array.from({ length: w }, (_, i) => rx + (W - (w - 1) * g) / 2 + i * g - 0.5), y = Float64Array.from({ length: h }, (_, i) => ry + (H - (h - 1) * g) / 2 + i * g - 0.5);
+    const u = new Float64Array(n).fill(NaN), v = new Float64Array(n).fill(NaN), sigU = new Float32Array(n).fill(NaN), sigV = new Float32Array(n).fill(NaN), type = new Uint8Array(n).fill(1);
+    const cells = new Map(), cell = (a, b) => Math.floor(a / R) + ',' + Math.floor(b / R);
+    t.x.forEach((q, i) => { const k = cell(q, t.y[i]); if (!cells.has(k)) cells.set(k, []); cells.get(k).push(i); });
+    for (let k = 0; k < n; k++) {
+      const X = x[k % w], Y = y[(k / w) | 0];
+      if (mask && mask[Math.min(img.h - 1, Math.round(Y)) * img.w + Math.min(img.w - 1, Math.round(X))]) { type[k] = 0; continue; }
+      let list = [];
+      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) for (const i of cells.get(cell(X + a * R, Y + b * R)) || []) if (Math.hypot(t.x[i] - X, t.y[i] - Y) <= R) list.push(i);
+      // Single wrong streaks: distance from the median in both components
+      if (list.length > 3) {
+        const mid = a => percentile(Float64Array.from(list, i => a[i]), 0.5), mu = mid(t.u), mv = mid(t.v), e = Float64Array.from(list, i => Math.hypot(t.u[i] - mu, t.v[i] - mv)), lim = 4 * percentile(e, 0.5) + 0.5;
+        list = list.filter((_, i) => e[i] <= lim);
+      }
+      if (!list.length) continue;
+      const weight = list.map(i => Math.exp(-2 * ((t.x[i] - X) ** 2 + (t.y[i] - Y) ** 2) / (R * R))), fit = localFit(list.map(i => [(t.x[i] - X) / R, (t.y[i] - Y) / R]), weight);
+      [[t.u, u, sigU], [t.v, v, sigV]].forEach(([a, z, s]) => { const f = fit(list.map(i => a[i])); z[k] = f.value; s[k] = f.sigma; });
+    }
+    return { w, h, window: g, step: g, x, y, u, v, corr: new Float64Array(n).fill(NaN), sigU, sigV, type, tx: t.x, ty: t.y, tu: t.u, tv: t.v, tw: t.width, rejected: t.rejected, firstPassRejected: null };
+  }
+  /* Weighted plane (or mean) at the origin and its standard error from the scatter of the values. */
+  function localFit(p, weight) {
+    const n = p.length, S = weight.reduce((a, b) => a + b, 0);
+    let c = weight.map(q => q / S), terms = 1;
+    if (n >= 6) {
+      const M = [0, 0, 0, 0, 0, 0]; // sums of w, wx, wy, wxx, wxy, wyy
+      p.forEach(([x, y], i) => [1, x, y, x * x, x * y, y * y].forEach((q, j) => { M[j] += weight[i] * q; }));
+      const [a, b, d, e, f, g] = M, A = e * g - f * f, B = d * f - b * g, C = b * f - d * e, det = a * A + b * B + d * C;
+      if (det > 1e-3 * a * a * a) { c = p.map(([x, y], i) => weight[i] * (A + B * x + C * y) / det); terms = 3; }
+    }
+    return z => {
+      const value = z.reduce((s, q, i) => s + q * c[i], 0);
+      if (n < terms + 3) return { value, sigma: NaN };
+      let r = z.map(q => q - value);
+      if (terms === 3) { // residuals of the plane, slopes from the weighted moments around the fitted value
+        let xx = 0, xy = 0, yy = 0, xz = 0, yz = 0;
+        p.forEach(([x, y], i) => { const q = weight[i]; xx += q * x * x; xy += q * x * y; yy += q * y * y; xz += q * x * r[i]; yz += q * y * r[i]; });
+        const D = xx * yy - xy * xy, sx = (xz * yy - yz * xy) / D, sy = (yz * xx - xz * xy) / D;
+        r = r.map((q, i) => q - sx * p[i][0] - sy * p[i][1]);
+      }
+      const v = r.reduce((s, q) => s + q * q, 0) / (n - terms);
+      return { value, sigma: Math.sqrt(v * c.reduce((s, q) => s + q * q, 0)) };
+    };
+  }
+
+  /* One frame in the selected measurement mode: "dual" (two images), "single" (two pulses in one image) or "streak". */
+  function process(mode, a, b, mask, o, progress) {
+    return mode === 'single' ? analyzeSingle(a, mask, o, progress) : mode === 'streak' ? analyzeStreaks(a, mask, o) : analyze(a, b, mask, o, progress);
+  }
+
   /* ---------- Automatic masks ---------- */
 
   /* Squared distance to the nearest marked pixel (Felzenszwalb and Huttenlocher 2012). */
@@ -1182,22 +1388,33 @@
     const { w, h, flow } = o, density = o.density || 0.03, d = o.diameter || 2.5, noise = o.noise || 0;
     let s = (o.seed || 1) >>> 0;
     const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-    const a = new Float32Array(w * h), b = new Float32Array(w * h), pad = 20;
+    const a = new Float32Array(w * h), b = new Float32Array(w * h), pad = Math.max(20, o.pad || 0);
     const put = (img, x, y, I) => {
       const r = Math.ceil(d * 1.5);
       for (let j = Math.max(0, Math.round(y) - r); j <= Math.min(h - 1, Math.round(y) + r); j++)
         for (let i = Math.max(0, Math.round(x) - r); i <= Math.min(w - 1, Math.round(x) + r); i++)
           img[j * w + i] += I * Math.exp(-8 * ((i - x) * (i - x) + (j - y) * (j - y)) / (d * d));
     };
+    // Particle that moves at constant speed during the exposure
+    const erf = q => { const t = 1 / (1 + 0.3275911 * Math.abs(q)), e = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-q * q); return q < 0 ? -e : e; };
+    const line = (img, x, y, u, v, I) => {
+      const L = Math.hypot(u, v) || 1e-9, cx = u / L, cy = v / L, k = Math.sqrt(8) / d, rx = Math.ceil(Math.abs(u) / 2 + 1.5 * d), ry = Math.ceil(Math.abs(v) / 2 + 1.5 * d);
+      for (let j = Math.max(0, Math.round(y) - ry); j <= Math.min(h - 1, Math.round(y) + ry); j++) for (let i = Math.max(0, Math.round(x) - rx); i <= Math.min(w - 1, Math.round(x) + rx); i++) {
+        const p = (i - x) * cx + (j - y) * cy, q = (j - y) * cx - (i - x) * cy;
+        img[j * w + i] += I * Math.exp(-k * k * q * q) * (erf(k * (p + L / 2)) - erf(k * (p - L / 2))) / 2;
+      }
+    };
     const count = Math.round(density * (w + 2 * pad) * (h + 2 * pad));
     for (let p = 0; p < count; p++) {
       const x = rnd() * (w + 2 * pad) - pad, y = rnd() * (h + 2 * pad) - pad, I = 0.3 + 0.6 * rnd();
       const [u, v] = flow(x, y);
-      put(a, x, y, I); put(b, x + u, y + v, I);
+      if (o.kind === 'single') { put(a, x - u / 2, y - v / 2, I); put(a, x + u / 2, y + v / 2, I); }
+      else if (o.kind === 'streak') line(a, x, y, u, v, I);
+      else { put(a, x, y, I); put(b, x + u, y + v, I); }
     }
     for (const img of [a, b]) for (let i = 0; i < img.length; i++) img[i] = Math.round(255 * Math.min(1, Math.max(0, img[i] + noise * (rnd() + rnd() + rnd() - 1.5)))) / 255;
     return { a: { w, h, data: a }, b: { w, h, data: b } };
   }
 
-  return { ensembleStart, ensembleSum, ensembleAdd, ensembleMerge, ensembleEnd, autoMask, inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
+  return { process, analyzeSingle, findStreaks, analyzeStreaks, ensembleStart, ensembleSum, ensembleAdd, ensembleMerge, ensembleEnd, autoMask, inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
 });
