@@ -13,9 +13,12 @@ Image acquisition is left out as requested.
 | Correlation | Multi-pass Fourier transform correlation with window deformation (one to four passes), linear or spline deformation, linear correlation, repeated last pass, autocorrelation suppression, both Gaussian peak fits |
 | Calibration | Known distance, time step, axis direction, origin |
 | Validation | Velocity limits, normalized median test, standard deviation test, correlation coefficient test, second peak substitution, manual deletion, interpolation |
-| Derived maps | Speed, u, v, vorticity, divergence, shear rate, strain rate, Q criterion, flow direction, correlation coefficient |
-| Data | Spatial smoothing, time average, line profile, histogram, statistics |
-| Export | CSV, PNG figure, settings file |
+| Derived maps | Velocity magnitude, u, v, vorticity, divergence, shear rate, strain rate, Q criterion, flow direction, correlation coefficient |
+| Data | Spatial smoothing, mean flow subtraction, time average, standard deviation, turbulent kinetic energy, histogram, statistics |
+| Display | Streamlines, several color maps, vector scale, density and colors |
+| Extraction | Poly-line profile, area mean, minimum, maximum and circulation, distance and angle |
+| Synthetic images | Hamel-Oseen vortex, Rankine vortex, linear shift, rotation |
+| Export | CSV, Tecplot, ParaView (VTK), PNG figure, settings file |
 | Speed | Parallel analysis of several pairs |
 
 ## Planned
@@ -25,11 +28,11 @@ Image acquisition is left out as requested.
 | Correlation | Ensemble correlation, single-pass direct correlation, repeated (multiplied) correlation, free window step, correlation matrix display, uncertainty map |
 | Masks | Automatic masks (bright, dark, low contrast), mask import and export, different masks per frame |
 | Validation | Bright object and low contrast filters, notch filter, freehand limits in a velocity scatter plot |
-| Time data | Standard deviation, turbulent kinetic energy, phase average, moving average in time |
-| Display | Streamlines, line integral convolution, mean flow subtraction, more color maps, reference vector |
-| Extraction | Polyline and circle profiles, circulation, area mean and integral, distance and angle markers |
-| Export | MATLAB (MAT), ParaView (VTK), Tecplot, animation, complete session files |
-| Tools | Synthetic image generator with adjustable flow, minimum background subtraction |
+| Time data | Phase average, moving average in time |
+| Display | Line integral convolution, high-pass vector field, reference vector |
+| Extraction | Circle and circle series, tangential and normal velocity, area series over all frames |
+| Export | MATLAB (MAT), animation, complete session files |
+| Tools | Vortex pairs and membrane flow in the image generator, minimum background subtraction |
 
 ## Demanding in a browser
 

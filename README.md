@@ -6,13 +6,16 @@ computer of the user and are not uploaded.
 
 ## Workflow
 
-1. **Images:** open TIFF, PNG, JPEG or BMP files as double frames or as a time series.
-2. **Region and mask:** limit the analysis to a rectangle and exclude walls or objects.
-3. **Image enhancement:** equalize contrast, filter, and subtract the mean background.
-4. **Correlation:** select one to four passes with decreasing interrogation windows.
-5. **Calibration:** draw a known distance and enter the time step. Results are then in SI (International System of Units) units.
-6. **Validation:** reject outliers and interpolate missing vectors.
-7. **Export:** save vector data (CSV), figures (PNG), line profiles and settings.
+The menu bar follows PIVlab. Entries marked as planned are not available yet.
+
+1. **File:** load TIFF, PNG, JPEG or BMP images, export results, save and import settings.
+2. **Image settings:** enhance the images, define a region of interest and draw masks.
+3. **Analysis:** select one to four passes with decreasing interrogation areas and start the analysis.
+4. **Validation:** reject outliers and interpolate missing vectors.
+5. **Spatial calibration:** mark a known distance and enter the time step. Results are then in SI (International System of Units) units.
+6. **Plot:** select the displayed parameter, time average, streamlines and appearance.
+7. **Extractions** and **Statistics:** read values along a poly-line or inside an area, and view the histogram.
+8. **Synthetic particle image generation:** create test images with a known flow.
 
 ## Accuracy
 

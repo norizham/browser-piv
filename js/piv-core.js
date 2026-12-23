@@ -765,7 +765,13 @@
     const f = fields[0], n = f.w * f.h, u = new Float64Array(n), v = new Float64Array(n), c = new Float64Array(n), m = new Float64Array(n);
     for (const g of fields) for (let i = 0; i < n; i++) if (g.u[i] === g.u[i]) { u[i] += g.u[i]; v[i] += g.v[i]; c[i] += g.corr[i]; m[i]++; }
     for (let i = 0; i < n; i++) { u[i] = m[i] ? u[i] / m[i] : NaN; v[i] = m[i] ? v[i] / m[i] : NaN; c[i] = m[i] ? c[i] / m[i] : 0; }
-    return { w: f.w, h: f.h, x: f.x, y: f.y, u, v, corr: c, type: Uint8Array.from(m, q => q ? 1 : 0) };
+    const varU = new Float64Array(n).fill(NaN), varV = new Float64Array(n).fill(NaN);
+    for (let i = 0; i < n; i++) if (m[i] > 1) {
+      let a = 0, b = 0;
+      for (const g of fields) if (g.u[i] === g.u[i]) { a += (g.u[i] - u[i]) ** 2; b += (g.v[i] - v[i]) ** 2; }
+      varU[i] = a / (m[i] - 1); varV[i] = b / (m[i] - 1);
+    }
+    return { w: f.w, h: f.h, x: f.x, y: f.y, u, v, varU, varV, corr: c, type: Uint8Array.from(m, q => q ? 1 : 0) };
   }
 
   /* ---------- Synthetic image pair with a known flow ---------- */

@@ -7,7 +7,7 @@
 
   /* Quantities: name, field, SI unit, unit without calibration, signed scale. */
   const Q = {
-    speed: ['Speed', 'm/s', 'px/frame', false],
+    speed: ['Velocity magnitude', 'm/s', 'px/frame', false],
     vorticity: ['Vorticity', '1/s', '1/frame', true],
     u: ['Velocity u', 'm/s', 'px/frame', true],
     v: ['Velocity v', 'm/s', 'px/frame', true],
@@ -16,7 +16,10 @@
     strain: ['Strain rate', '1/s', '1/frame', true],
     q: ['Q criterion', '1/s²', '1/frame²', true],
     angle: ['Flow direction', '°', '°', true],
-    corr: ['Correlation coefficient', '', '', false]
+    corr: ['Correlation coefficient', '', '', false],
+    stdU: ['Standard deviation of u', 'm/s', 'px/frame', false],
+    stdV: ['Standard deviation of v', 'm/s', 'px/frame', false],
+    tke: ['Turbulent kinetic energy', 'm²/s²', 'px²/frame²', false]
   };
   $('quantity').append(new Option('Image only', ''), ...Object.entries(Q).map(([k, q]) => new Option(q[0], k)));
   $('quantity').value = 'speed';
@@ -28,14 +31,14 @@
 
   const S = {
     frames: [], get: null, size: null, pair: 0, raw: [], valid: new Map(), deleted: new Map(),
-    masks: [], roi: null, origin: null, line: null, scaleLine: null,
+    masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null,
     view: { s: 1, x: 0, y: 0, fit: true }, tool: null, draft: [], hover: null, busy: null, background: null, epoch: 0
   };
 
   /* ---------- Settings ---------- */
 
-  const saved = [...$('steps').elements, $('quantity'), $('vectors'), $('every'), $('vScale'), $('cMin'), $('cMax'), $('opacity')]
-    .filter(e => e.id && /INPUT|SELECT/.test(e.tagName) && e.type !== 'file' && e.id !== 'example');
+  const transient = new Set(['example', 'list', 'pair', 'mean', 'distance']);
+  const saved = [...$('side').elements].filter(e => e.id && /INPUT|SELECT/.test(e.tagName) && e.type !== 'file' && !transient.has(e.id));
   const KEY = 'browser-piv-settings';
   const readSettings = () => ({
     version: 1, fields: Object.fromEntries(saved.map(e => [e.id, e.type === 'checkbox' ? e.checked : e.value])),
@@ -49,7 +52,7 @@
     }
   }
   // Calibration belongs to one experiment, so it is not carried over to the next visit
-  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'uMin', 'uMax', 'vMin', 'vMax', 'useLimits', 'cMin', 'cMax']);
+  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'uMin', 'uMax', 'vMin', 'vMax', 'useLimits', 'cMin', 'cMax', 'subU', 'subV', 'streams']);
   const remember = () => {
     try { const f = readSettings().fields; for (const k of perExperiment) delete f[k]; localStorage.setItem(KEY, JSON.stringify(f)); } catch { /* storage unavailable */ }
   };
@@ -99,7 +102,7 @@
 
   /* ---------- Images ---------- */
 
-  const pairCount = () => $('sequence').value === 'series' ? Math.max(0, S.frames.length - 1) : S.frames.length >> 1;
+  const pairCount = () => !S.frames.length ? 0 : $('sequence').value === 'series' ? Math.max(0, S.frames.length - 1) : S.frames.length >> 1;
   const frameIndex = (p, k) => ($('sequence').value === 'series' ? p : 2 * p) + k;
 
   async function openFrames(frames, { keep } = {}) {
@@ -109,7 +112,7 @@
     const get = Images.cached(frames), first = await get(0);
     S.epoch++;
     S.frames = frames; S.get = get; S.size = { w: first.w, h: first.h };
-    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; }
+    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = null; S.masks = []; $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; }
     S.view.fit = true;
     resetResults();
     say('');
@@ -141,15 +144,17 @@
 
   const examples = {
     karman: () => Images.fromUrls([1, 2, 3, 4].map(i => 'examples/karman_0' + i + '.png')),
-    vortex: () => {
-      const r0 = 70, peak = 5, w = 640, h = 480;
-      const flow = (x, y) => { // Lamb-Oseen vortex, 5 px/frame at a radius of 70 px, counterclockwise
-        const dx = x - w / 2, dy = y - h / 2, r = Math.hypot(dx, dy) || 1e-9, a = 1.25643;
-        const t = peak * (1 + 1 / (2 * a)) * (r0 / r) * (1 - Math.exp(-a * r * r / (r0 * r0)));
-        return [t * dy / r, -t * dx / r];
-      };
-      const s = PIV.synthetic({ w, h, flow, noise: 0.03, seed: 7 });
-      return Images.fromMemory([['synthetic_a', s.a], ['synthetic_b', s.b]]);
+    synthetic: () => {
+      const val = (id, lo, hi, def) => Math.min(hi, Math.max(lo, num(id) ?? def)), w = Math.round(val('synW', 128, 2048, 640)), h = Math.round(val('synH', 128, 2048, 480));
+      const D = val('synDisp', 0, 30, 5), R = val('synCore', 5, 500, 70), kind = $('synFlow').value, a = 1.25643; // vortex constant
+      const swirl = { // counterclockwise displacement at radius r
+        oseen: q => D * (1 + 1 / (2 * a)) * (R / q) * (1 - Math.exp(-a * q * q / (R * R))),
+        rankine: q => q < R ? D * q / R : D * R / q,
+        rotation: q => D * q / Math.hypot(w / 2, h / 2)
+      }[kind];
+      const flow = swirl ? (x, y) => { const dx = x - w / 2, dy = y - h / 2, q = Math.hypot(dx, dy) || 1e-9, t = swirl(q); return [t * dy / q, -t * dx / q]; } : () => [D, 0];
+      const s = PIV.synthetic({ w, h, flow, density: val('synN', 0.001, 0.2, 0.03), diameter: val('synD', 1, 8, 2.5), noise: val('synNoise', 0, 0.5, 0.03), seed: 7 });
+      return Images.fromMemory([['synthetic_A', s.a], ['synthetic_B', s.b]]);
     }
   };
 
@@ -163,8 +168,7 @@
   }
   function setBusy() {
     const b = !!S.busy, n = pairCount();
-    $('runOne').hidden = b || n < 2; $('runAll').hidden = b; $('stop').hidden = !b;
-    $('runAll').textContent = n > 1 ? 'Analyze all ' + n + ' pairs' : 'Analyze';
+    $('runOne').hidden = $('runAll').hidden = b; $('stop').hidden = !b;
     $('runOne').disabled = $('runAll').disabled = !n;
     const f = b ? S.busy.fraction() : 0;
     $('bar').firstElementChild.style.width = 100 * f + '%';
@@ -184,7 +188,7 @@
       const one = async (worker, p) => {
         const [a, b] = await Promise.all([S.get(frameIndex(p, 0)), S.get(frameIndex(p, 1))]);
         if (S.busy !== token) return;
-        if (a.w !== S.size.w || a.h !== S.size.h || b.w !== a.w || b.h !== a.h) throw new Error('The images of pair ' + (p + 1) + ' differ in size from the first image.');
+        if (a.w !== S.size.w || a.h !== S.size.h || b.w !== a.w || b.h !== a.h) throw new Error('The images of frame ' + (p + 1) + ' differ in size from the first image.');
         const enhance = k => ({ ...pre, background: bg && bg[k] });
         let r;
         if (worker) {
@@ -217,7 +221,7 @@
       const r = S.raw[S.pair], bad = r && r.firstPassRejected > 0.33;
       say(bad
         ? 'The first pass rejected ' + Math.round(100 * r.firstPassRejected) + ' % of the vectors. A larger first window, a shorter time step or denser seeding is recommended.'
-        : 'Finished ' + pairs.length + (pairs.length > 1 ? ' pairs' : ' pair') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s.');
+        : 'Finished ' + pairs.length + (pairs.length > 1 ? ' frames' : ' frame') + ' in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s.');
       refresh();
     } catch (e) {
       if (S.busy === token) { stop(); fail(e); }
@@ -236,35 +240,55 @@
     const ref = S.raw.find(Boolean);
     return S.raw.map((r, i) => r && r.w === ref.w && r.h === ref.h && r.window === ref.window ? i : -1).filter(i => i >= 0);
   }
+  /* Physical quantities of a field. The subtracted flow only shifts u and v. */
+  function physical(f) {
+    const c = calibration(), k = c.scale / c.dt, su = (num('subU') || 0) / k, sv = (c.yUp ? -1 : 1) * (num('subV') || 0) / k;
+    const g2 = su || sv ? { ...f, u: f.u.map(q => q - su), v: f.v.map(q => q - sv) } : f, d = PIV.derive(g2, c);
+    if (f.varU) { d.stdU = f.varU.map(q => Math.sqrt(q) * k); d.stdV = f.varV.map(q => Math.sqrt(q) * k); d.tke = f.varU.map((q, i) => 0.5 * (q + f.varV[i]) * k * k); }
+    return Object.assign(d, { px: f.x, py: f.y, pu: g2.u, pv: g2.v });
+  }
   let shown = null; // derived quantities of the current view
   function update() {
     const list = donePairs();
     $('mean').disabled = list.length < 2;
     if (list.length < 2) $('mean').checked = false;
     const f = $('mean').checked ? PIV.average(list.map(field)) : field(S.pair);
-    shown = f && Object.assign(PIV.derive(f, calibration()), { px: f.x, py: f.y, pu: f.u, pv: f.v });
+    shown = f && physical(f);
+    for (const o of $('quantity').options) if (/^(std|tke)/.test(o.value)) o.disabled = !$('mean').checked;
+    if ($('quantity').selectedOptions[0].disabled) $('quantity').value = 'speed';
   }
   let queued = false;
   function refresh() {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(async () => { queued = false; try { update(); texts(); await loadBackdrop(); draw(); charts(); } catch (e) { fail(e); } });
+    requestAnimationFrame(async () => { queued = false; try { update(); texts(); await loadBackdrop(); draw(); charts(); extracts(); } catch (e) { fail(e); } });
   }
 
   const fmt = v => v === null || v !== v ? '–' : v === 0 ? '0' : Math.abs(v) >= 1e5 || Math.abs(v) < 1e-3 ? v.toExponential(2) : String(+v.toPrecision(4));
 
+  const tick = v => { const a = Math.abs(v); return a && (a >= 1e5 || a < 1e-3) ? v.toExponential(1) : String(+v.toPrecision(3)); };
+
   function texts() {
     const n = pairCount();
     $('pair').max = Math.max(0, n - 1); $('pair').value = S.pair; $('pair').disabled = n < 2 || $('mean').checked;
-    $('pairText').textContent = $('mean').checked ? 'Average of ' + donePairs().length + ' pairs' : n ? 'Pair ' + (S.pair + 1) + ' of ' + n : 'No pair';
+    $('pairText').textContent = $('mean').checked ? 'Average of ' + donePairs().length + ' frames' : n ? 'Frame (' + (S.pair + 1) + '/' + n + '): ' + S.frames[frameIndex(S.pair, side())].name : 'No frame';
+    const done = S.raw.filter(Boolean).length;
+    $('doneText').textContent = done + ' of ' + n + ' frames analyzed.'; $('clearAll').disabled = !done;
+    $('meanText').textContent = $('mean').disabled ? 'At least two analyzed frames are needed.' : 'Frames in the average: ' + donePairs().length + '.';
+    $('imsize').textContent = S.size ? 'Image size: ' + S.size.w + ' x ' + S.size.h + ' px, ' + S.frames.length + ' images.' : '';
+    $('subText').textContent = 'The subtracted flow is given in ' + unit('u') + '.';
+    if ($('list').options.length !== S.frames.length || $('list').dataset.epoch !== String(S.frames.length && S.frames[0].name)) {
+      $('list').replaceChildren(...S.frames.map((f, i) => new Option(f.name, i))); $('list').dataset.epoch = S.frames.length ? S.frames[0].name : '';
+    }
+    if (n) $('list').value = frameIndex(S.pair, side());
     const l = windowList(), c = calibration();
-    $('stepText').textContent = 'Vector spacing: ' + l[l.length - 1] / 2 + ' px (50 % overlap).';
-    $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'The full image is analyzed.';
+    $('stepText').textContent = 'Step: ' + l[l.length - 1] / 2 + ' px (50 %).';
+    $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'Region inactive. The full image is analyzed.';
     $('calText').textContent = c.on ? 'Scale: ' + fmt(c.scale * 1e6) + ' µm/px. One px/frame equals ' + fmt(c.scale / c.dt) + ' m/s.' : 'Results are in pixels per frame until distance and time step are given.';
-    $('limText').textContent = 'Minimum and maximum of u and v (' + unit('u') + ')';
-    $('maskUndo').disabled = !S.masks.length; $('roiClear').disabled = !S.roi; $('originClear').disabled = !S.origin;
+    $('limText').textContent = 'Limits of u and v (' + unit('u') + ')';
+    $('maskUndo').disabled = $('maskClear').disabled = !S.masks.length; $('areaClear').disabled = !S.area; $('lineClear').disabled = !S.line; $('roiClear').disabled = !S.roi; $('originClear').disabled = !S.origin;
     $('deleteUndo').disabled = !(S.deleted.get(S.pair) || []).length;
-    for (const id of ['saveCsv', 'savePng']) $(id).disabled = !shown;
+    for (const id of ['saveCsv', 'savePng', 'saveTec', 'saveVtk', 'meanU', 'meanV']) $(id).disabled = !shown;
     $('saveAll').disabled = !S.raw.some(Boolean);
     $('saveProfile').disabled = !(shown && S.line);
     setBusy();
@@ -272,16 +296,17 @@
 
   /* ---------- Viewer ---------- */
 
+  const side = () => +($('toggle').getAttribute('aria-pressed') === 'true');
   let backdrop = null, backdropKey = '';
   async function loadBackdrop() {
     if (!S.frames.length) return;
-    const i = frameIndex(S.pair, +$('frameAB').value), pre = $('showPre').checked ? preSettings() : null;
+    const i = frameIndex(S.pair, side()), pre = $('showPre').checked ? preSettings() : null;
     const key = S.epoch + '|' + i + '|' + JSON.stringify(pre) + $('background').checked;
     if (key === backdropKey) return;
     backdropKey = key;
     let img = await S.get(i);
     if (pre) {
-      const bg = $('background').checked ? (await meanBackground())[+$('frameAB').value] : null;
+      const bg = $('background').checked ? (await meanBackground())[side()] : null;
       img = PIV.preprocess(img, { ...pre, background: bg });
     }
     if (backdropKey !== key) return;
@@ -295,13 +320,16 @@
   const stops = {
     seq: ['#440154', '#472d7b', '#3b528b', '#2c728e', '#21918c', '#28ae80', '#5ec962', '#addc30', '#fde725'],
     div: ['#053061', '#2166ac', '#4393c3', '#92c5de', '#f7f7f7', '#f4a582', '#d6604d', '#b2182b', '#67001f'],
+    plasma: ['#0d0887', '#4c02a1', '#7e03a8', '#a92395', '#cc4778', '#e56b5d', '#f89540', '#fdc527', '#f0f921'],
+    jet: ['#000080', '#0000ff', '#0080ff', '#00ffff', '#80ff80', '#ffff00', '#ff8000', '#ff0000', '#800000'],
+    gray: ['#000000', '#202020', '#404040', '#606060', '#808080', '#9f9f9f', '#bfbfbf', '#dfdfdf', '#ffffff'],
     cyc: ['#6e40aa', '#4c6edb', '#1ac7c2', '#40f373', '#aff05b', '#ff8c38', '#fe4b83', '#be3caf', '#6e40aa']
   };
   const lut = Object.fromEntries(Object.entries(stops).map(([k, s]) => {
     const c = s.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)));
     return [k, Array.from({ length: 256 }, (_, i) => { const t = i / 255 * 8, j = Math.min(7, Math.floor(t)); return c[j].map((a, q) => Math.round(a + (c[j + 1][q] - a) * (t - j))); })];
   }));
-  const mapOf = k => lut[k === 'angle' ? 'cyc' : Q[k][3] ? 'div' : 'seq'];
+  const mapOf = k => $('cmap').value !== 'auto' ? lut[$('cmap').value] : lut[k === 'angle' ? 'cyc' : Q[k][3] ? 'div' : 'seq'];
 
   function range(k) {
     let lo = num('cMin'), hi = num('cMax');
@@ -338,7 +366,7 @@
       const every = num('every') || Math.max(1, Math.ceil(13 * px / (step * t.s)));
       const ref = PIV.percentile(Float64Array.from(shown.pu, (u, i) => Math.hypot(u, shown.pv[i])), 0.95) || 1;
       const len = every * step * t.s / ref * 0.95 * (num('vScale') || 1);
-      for (const [types, color] of [[[1, 3], k ? '#ffffff' : '#00e05a'], [[2], '#ff9d2e']]) {
+      for (const [types, color] of [[[1, 3], $('colValid').value], [[2], $('colInter').value]]) {
         c.beginPath();
         for (let y = every >> 1; y < shown.h; y += every) for (let x = every >> 1; x < shown.w; x += every) {
           const i = y * shown.w + x, u = shown.pu[i] * len, v = shown.pv[i] * len;
@@ -350,10 +378,51 @@
         c.strokeStyle = color; c.lineWidth = 1.1 * px; c.stroke();
       }
     }
+    if (shown && $('streams').checked) {
+      c.beginPath();
+      for (const l of streamlines(clampInt('streamN', 3, 60, 14))) l.forEach((p, i) => i ? c.lineTo(X(p[0] + 0.5), Y(p[1] + 0.5)) : c.moveTo(X(p[0] + 0.5), Y(p[1] + 0.5)));
+      c.strokeStyle = $('colStream').value; c.lineWidth = 1.6 * px; c.stroke();
+    }
     const path = (pts, close) => { c.beginPath(); pts.forEach(p => c.lineTo(X(p[0] + 0.5), Y(p[1] + 0.5))); if (close) c.closePath(); };
     for (const m of S.masks) { path(m, true); c.fillStyle = '#c8202099'; c.fill(); }
+    if (S.area) { path(S.area, true); c.strokeStyle = '#ffe14d'; c.lineWidth = 2 * px; c.stroke(); }
     if (S.line) { path(S.line); c.strokeStyle = '#000'; c.lineWidth = 5 * px; c.stroke(); c.strokeStyle = '#ffe14d'; c.lineWidth = 2.5 * px; c.stroke(); }
     return { X, Y, path };
+  }
+  /* Streamlines from a regular grid of seeds, second-order integration in both directions. */
+  function streamlines(n) {
+    if (shown.w < 3 || shown.h < 3) return [];
+    const st = shown.px[1] - shown.px[0], W = shown.w, H = shown.h, cell = Math.max(1, W / n / 3), cw = Math.ceil(W / cell), used = new Int32Array(cw * Math.ceil(H / cell)), out = [];
+    const at = (x, y) => {
+      if (x < 0 || y < 0 || x > W - 1 || y > H - 1) return null;
+      const i = Math.min(Math.floor(x), W - 2), j = Math.min(Math.floor(y), H - 2), p = x - i, q = y - j, k = j * W + i;
+      const f = a => (a[k] * (1 - p) + a[k + 1] * p) * (1 - q) + (a[k + W] * (1 - p) + a[k + W + 1] * p) * q, u = f(shown.pu), v = f(shown.pv), L = Math.hypot(u, v);
+      return L > 1e-6 ? [u / L, v / L] : null;
+    };
+    const cellOf = (x, y) => Math.floor(y / cell) * cw + Math.floor(x / cell), rows = Math.max(2, Math.round(n * H / W));
+    let id = 0;
+    for (let b = 0; b < rows; b++) for (let a = 0; a < n; a++) {
+      const x0 = (a + 0.5) / n * (W - 1), y0 = (b + 0.5) / rows * (H - 1);
+      if (used[cellOf(x0, y0)]) continue;
+      id++;
+      const half = [1, -1].map(s => {
+        const l = []; let x = x0, y = y0;
+        for (let i = 0; i < 1500; i++) {
+          const d = at(x, y), m = d && at(x + s * 0.2 * d[0], y + s * 0.2 * d[1]);
+          if (!m) break;
+          x += s * 0.4 * m[0]; y += s * 0.4 * m[1];
+          if (x < 0 || y < 0 || x > W - 1 || y > H - 1) break;
+          const o = used[cellOf(x, y)];
+          if (o && o !== id) break;
+          used[cellOf(x, y)] = id;
+          l.push([shown.px[0] + x * st, shown.py[0] + y * st]);
+          if (i > 20 && Math.hypot(x - x0, y - y0) < 0.3) break;
+        }
+        return l;
+      });
+      out.push([...half[1].reverse(), [shown.px[0] + x0 * st, shown.py[0] + y0 * st], ...half[0]]);
+    }
+    return out;
   }
   function colorbar(c, x, y, w, h, px, ink) {
     const k = $('quantity').value;
@@ -362,7 +431,7 @@
     for (let i = 0; i < 256; i++) { c.fillStyle = 'rgb(' + m[i] + ')'; c.fillRect(x, y + h * (1 - (i + 1) / 256), w, h / 256 + 1); }
     c.strokeStyle = ink; c.lineWidth = px; c.strokeRect(x, y, w, h);
     c.fillStyle = ink; c.font = 13 * px + 'px Inter, system-ui, sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'left';
-    for (let i = 0; i <= 4; i++) c.fillText(fmt(lo + (hi - lo) * i / 4), x + w + 6 * px, y + h * (1 - i / 4));
+    for (let i = 0; i <= 4; i++) c.fillText(tick(lo + (hi - lo) * i / 4), x + w + 6 * px, y + h * (1 - i / 4));
   }
   const barTitle = () => { const k = $('quantity').value; return k ? Q[k][0] + (unit(k) ? ' (' + unit(k) + ')' : '') : ''; };
 
@@ -372,12 +441,13 @@
     if (canvas.width !== Math.round(r.width * dpr) || canvas.height !== Math.round(r.height * dpr)) { canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr); }
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.fillStyle = '#050806'; g.fillRect(0, 0, r.width, r.height);
-    if (!S.size) return;
-    const bar = shown && $('quantity').value ? 96 : 0, v = S.view;
+    if (!S.size || !S.frames.length) return;
+    const bar = shown && $('quantity').value ? 112 : 0, v = S.view;
     if (v.fit) { v.s = Math.min((r.width - bar) / S.size.w, r.height / S.size.h); v.x = (r.width - bar - S.size.w * v.s) / 2; v.y = (r.height - S.size.h * v.s) / 2; }
     g.save(); g.beginPath(); g.rect(0, 0, r.width - bar, r.height); g.clip();
     const { X, Y, path } = scene(g, v, 1);
     if (S.roi) { g.strokeStyle = '#4db8ff'; g.lineWidth = 2; g.strokeRect(X(S.roi[0]), Y(S.roi[1]), S.roi[2] * v.s, S.roi[3] * v.s); }
+    if (S.distance) { path(S.distance); g.strokeStyle = '#ff7ad9'; g.lineWidth = 2; g.stroke(); }
     if (S.scaleLine) { path(S.scaleLine); g.strokeStyle = '#4db8ff'; g.lineWidth = 2; g.stroke(); }
     if (S.origin) { const x = X(S.origin[0] + 0.5), y = Y(S.origin[1] + 0.5); g.strokeStyle = '#4db8ff'; g.lineWidth = 2; g.beginPath(); g.moveTo(x - 9, y); g.lineTo(x + 9, y); g.moveTo(x, y - 9); g.lineTo(x, y + 9); g.stroke(); }
     if (S.draft.length) {
@@ -387,21 +457,25 @@
       else { path(pts); g.stroke(); g.fillStyle = '#ffe14d'; for (const p of S.draft) g.fillRect(X(p[0] + 0.5) - 3, Y(p[1] + 0.5) - 3, 6, 6); }
     }
     g.restore();
-    if (bar) colorbar(g, r.width - 84, 24, 16, r.height - 48, 1, '#dfeee5');
+    if (bar) {
+      colorbar(g, r.width - 84, 24, 16, r.height - 48, 1, '#dfeee5');
+      const x = r.width - 98; g.save(); g.translate(x, r.height / 2); g.rotate(-Math.PI / 2); g.textAlign = 'center'; g.fillText(barTitle(), 0, 0); g.restore();
+    }
   }
 
   /* ---------- Drawing tools ---------- */
 
   const hints = {
     roi: 'Drag a rectangle around the region to analyze.', mask: 'Click the corners of the polygon, then select Finish.',
-    scale: 'Drag along a known distance in the image.', profile: 'Drag a line across the velocity field.',
+    scale: 'Drag along a known distance in the image.', profile: 'Click the points of the line, then select Finish.', area: 'Click the corners of the area, then select Finish.', distance: 'Drag between two points.',
     origin: 'Click the position of the coordinate origin.', delete: 'Click vectors to delete them.'
   };
+  const isPoly = t => t === 'mask' || t === 'profile' || t === 'area';
   function setTool(t) {
     S.tool = S.tool === t ? null : t; S.draft = []; S.hover = null;
     document.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === S.tool));
     $('stage').classList.toggle('draw', !!S.tool);
-    $('hint').hidden = !S.tool; $('hintDone').hidden = S.tool !== 'mask' && S.tool !== 'delete';
+    $('hint').hidden = !S.tool; $('hintDone').hidden = !isPoly(S.tool);
     if (S.tool) { $('hint').firstElementChild.textContent = hints[S.tool]; say(''); }
     draw();
   }
@@ -416,7 +490,9 @@
         S.roi = [x, y, w, h];
       }
       if (t === 'scale' && L > 2) { S.scaleLine = [a, b]; $('refPx').value = +L.toFixed(2); S.valid.clear(); }
-      if (t === 'profile' && L > 2) S.line = [a, b];
+      if (t === 'distance' && L > 0) S.distance = [a, b];
+      if (t === 'profile') S.line = d.slice();
+      if (t === 'area' && d.length > 2) S.area = d.slice();
     }
     setTool(t);
     if ((t === 'roi' || t === 'mask') && S.raw.some(Boolean)) say('Select Analyze to apply the new region or mask.');
@@ -428,7 +504,7 @@
     if (!S.size || e.button) return;
     const p = at(e);
     if (!S.tool) { if (e.pointerType === 'touch' && S.view.fit) return; drag = { x: e.clientX, y: e.clientY, vx: S.view.x, vy: S.view.y }; canvas.setPointerCapture(e.pointerId); return; }
-    if (S.tool === 'mask') { S.draft.push(p); draw(); return; }
+    if (isPoly(S.tool)) { const q = S.draft[S.draft.length - 1]; if (!q || Math.hypot(q[0] - p[0], q[1] - p[1]) * S.view.s > 3) S.draft.push(p); draw(); return; }
     if (S.tool === 'origin') { S.origin = p.map(q => +q.toFixed(1)); setTool('origin'); return refresh(); }
     if (S.tool === 'delete') {
       if (!shown || $('mean').checked) return say('Select a single analyzed pair before deleting vectors.', true);
@@ -443,14 +519,14 @@
     const p = at(e);
     if (drag && drag.draw) { S.draft = [S.draft[0], p]; draw(); }
     else if (drag) { S.view.fit = false; S.view.x = drag.vx + e.clientX - drag.x; S.view.y = drag.vy + e.clientY - drag.y; draw(); }
-    else if (S.tool === 'mask' && S.draft.length) { S.hover = p; draw(); }
+    else if (isPoly(S.tool) && S.draft.length) { S.hover = p; draw(); }
     probe(p);
   });
   canvas.addEventListener('pointerup', () => { const d = drag; drag = null; if (d && d.draw) finishTool(); });
   canvas.addEventListener('pointercancel', () => { drag = null; S.draft = []; draw(); });
-  canvas.addEventListener('pointerleave', () => { $('probe').textContent = ''; });
-  canvas.addEventListener('dblclick', () => { if (S.tool === 'mask') finishTool(); });
-  addEventListener('keydown', e => { if (S.tool && e.key === 'Escape') setTool(S.tool); if (S.tool === 'mask' && e.key === 'Enter' && e.target === canvas) finishTool(); });
+  canvas.addEventListener('pointerleave', () => probe([-1e9, -1e9]));
+  canvas.addEventListener('dblclick', () => { if (isPoly(S.tool)) finishTool(); });
+  addEventListener('keydown', e => { if (S.tool && e.key === 'Escape') setTool(S.tool); if (isPoly(S.tool) && e.key === 'Enter' && e.target === canvas) finishTool(); });
   function zoom(f, cx, cy) {
     const r = canvas.getBoundingClientRect(), v = S.view; cx ??= r.width / 2; cy ??= r.height / 2;
     const s = Math.min(40, Math.max(0.05, v.s * f)); v.x = cx - (cx - v.x) * s / v.s; v.y = cy - (cy - v.y) * s / v.s; v.s = s; v.fit = false; draw();
@@ -463,13 +539,13 @@
     const st = shown.px[1] - shown.px[0], x = Math.round((p[0] - shown.px[0]) / st), y = Math.round((p[1] - shown.py[0]) / st);
     return x < 0 || y < 0 || x >= shown.w || y >= shown.h ? -1 : y * shown.w + x;
   }
+  const fill = (id, list) => $(id).replaceChildren(...list.flatMap(([a, b]) => [Object.assign(document.createElement('dt'), { textContent: a }), Object.assign(document.createElement('dd'), { textContent: b })]));
   function probe(p) {
-    const i = nearest(p);
-    if (i < 0) { $('probe').textContent = ''; return; }
-    const w = shown.w, c = calibration(), k = $('quantity').value, L = c.on ? [1000, 'mm'] : [1, 'px'];
-    const t = ['x ' + fmt(shown.x[i % w] * L[0]) + ' ' + L[1], 'y ' + fmt(shown.y[(i / w) | 0] * L[0]) + ' ' + L[1], 'u ' + fmt(shown.u[i]), 'v ' + fmt(shown.v[i]) + ' ' + unit('v')];
-    if (k && k !== 'u' && k !== 'v') t.push(Q[k][0].toLowerCase() + ' ' + fmt(shown[k][i]) + ' ' + unit(k));
-    $('probe').textContent = t.join('   ');
+    const i = nearest(p), k = $('quantity').value, no = 'N/A', L = calibration().on ? [1000, ' mm'] : [1, ' px'];
+    const w = shown ? shown.w : 1, ok = i >= 0;
+    fill('probe', [['x', ok ? fmt(shown.x[i % w] * L[0]) + L[1] : no], ['y', ok ? fmt(shown.y[(i / w) | 0] * L[0]) + L[1] : no],
+      ['u', ok ? fmt(shown.u[i]) + ' ' + unit('u') : no], ['v', ok ? fmt(shown.v[i]) + ' ' + unit('v') : no],
+      ...(k ? [[Q[k][0], ok ? fmt(shown[k][i]) + ' ' + unit(k) : no]] : [])]);
   }
 
   /* ---------- Charts ---------- */
@@ -491,25 +567,55 @@
   }
   const empty = (svg, t) => { svg.append(el('text', { x: 0, y: 20 }, t)); };
 
-  /* Bilinear sampling of the shown quantity along the profile line. */
+  /* Bilinear sampling along the poly-line, 200 intervals of equal length. */
   function profile() {
     if (!shown || !S.line || shown.w < 2 || shown.h < 2) return null;
-    const [a, b] = S.line, n = 200, L = Math.hypot(b[0] - a[0], b[1] - a[1]), sc = calibration().scale, st = shown.px[1] - shown.px[0], out = [];
+    const pts = S.line, cum = [0], sc = calibration().scale, st = shown.px[1] - shown.px[0], n = 200, out = [];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
     const get = (f, x, y) => {
       const gx = (x - shown.px[0]) / st, gy = (y - shown.py[0]) / st;
       if (gx < 0 || gy < 0 || gx > shown.w - 1 || gy > shown.h - 1) return NaN;
       const i = Math.min(Math.floor(gx), shown.w - 2), j = Math.min(Math.floor(gy), shown.h - 2), p = gx - i, q = gy - j, k = j * shown.w + i;
       return (f[k] * (1 - p) + f[k + 1] * p) * (1 - q) + (f[k + shown.w] * (1 - p) + f[k + shown.w + 1] * p) * q;
     };
-    for (let i = 0; i <= n; i++) { const t = i / n, x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t; out.push({ x, y, s: t * L * sc, at: k => get(shown[k], x, y) }); }
+    for (let i = 0, k = 1; i <= n; i++) {
+      const s = i / n * cum[cum.length - 1];
+      while (k < pts.length - 1 && s > cum[k]) k++;
+      const t = (s - cum[k - 1]) / (cum[k] - cum[k - 1] || 1), x = pts[k - 1][0] + (pts[k][0] - pts[k - 1][0]) * t, y = pts[k - 1][1] + (pts[k][1] - pts[k - 1][1]) * t;
+      out.push({ s: s * sc, at: q => get(shown[q], x, y) });
+    }
     return out;
+  }
+  /* Distance, angle, and area values. */
+  function extracts() {
+    const c = calibration(), cal = c.on, len = v => cal ? fmt(v * c.scale * 1000) + ' mm' : fmt(v) + ' px', k = $('quantity').value || 'speed';
+    if (S.distance) {
+      const [a, b] = S.distance, dx = b[0] - a[0], dy = b[1] - a[1];
+      fill('distOut', [['Distance', len(Math.hypot(dx, dy))], ['Horizontal', len(Math.abs(dx))], ['Vertical', len(Math.abs(dy))], ['Angle', fmt(Math.atan2(c.yUp ? -dy : dy, dx) * 180 / Math.PI) + '°']]);
+    } else fill('distOut', []);
+    if (!shown || !S.area) return fill('areaOut', []);
+    const st = (shown.px[1] - shown.px[0]) * c.scale, P = S.area;
+    let n = 0, sum = 0, circ = 0, max = -Infinity, min = Infinity;
+    for (let j = 0; j < shown.h; j++) for (let i = 0; i < shown.w; i++) {
+      const x = shown.px[i], y = shown.py[j], v = shown[k][j * shown.w + i];
+      let inside = false;
+      for (let a = 0, b = P.length - 1; a < P.length; b = a++) if ((P[a][1] > y) !== (P[b][1] > y) && x < (P[b][0] - P[a][0]) * (y - P[a][1]) / (P[b][1] - P[a][1]) + P[a][0]) inside = !inside;
+      if (!inside || v !== v) continue;
+      n++; sum += v; circ += shown.vorticity[j * shown.w + i] || 0; max = Math.max(max, v); min = Math.min(min, v);
+    }
+    let area = 0;
+    P.forEach((p, i) => { const q = P[(i + 1) % P.length]; area += p[0] * q[1] - q[0] * p[1]; });
+    area = Math.abs(area) / 2 * c.scale * c.scale;
+    fill('areaOut', [['Parameter', Q[k][0]], ['Vectors in area', String(n)], ['Mean', n ? fmt(sum / n) + ' ' + unit(k) : 'N/A'], ['Minimum', n ? fmt(min) + ' ' + unit(k) : 'N/A'], ['Maximum', n ? fmt(max) + ' ' + unit(k) : 'N/A'],
+      ['Area', cal ? fmt(area * 1e6) + ' mm²' : fmt(area) + ' px²'], ['Circulation', fmt(circ * st * st) + (cal ? ' m²/s' : ' px²/frame')]]);
   }
   function charts() {
     const h = $('hist'), p = $('prof'), k = $('quantity').value || 'speed', u = unit(k), label = Q[k][0] + (u ? ' (' + u + ')' : '');
     h.replaceChildren(); p.replaceChildren();
-    $('histTitle').textContent = 'Distribution of ' + Q[k][0].toLowerCase(); $('profTitle').textContent = 'Line profile of ' + Q[k][0].toLowerCase();
+    $('histTitle').textContent = 'Histogram: ' + Q[k][0]; $('profNote').textContent = label;
     stats();
-    if (!shown) { empty(h, 'Run an analysis to see the distribution.'); empty(p, 'Run an analysis to see a profile.'); return; }
+    if (!h.clientWidth && !p.clientWidth) return;
+    if (!shown) { empty(h, 'No analysis yet.'); empty(p, 'No analysis yet.'); return; }
     const val = Array.from(shown[k]).filter((v, i) => v === v && (shown.type[i] === 1 || shown.type[i] === 3));
     if (val.length > 1) {
       let lo = PIV.percentile(val, 0.001), hi = PIV.percentile(val, 0.999);
@@ -521,7 +627,7 @@
       h.append(el('text', { x: 56, y: 16 }, '% of vectors'));
     }
     const q = profile();
-    if (!q) return empty(p, 'Select Line profile and drag across the field.');
+    if (!q) return empty(p, 'No poly-line drawn yet.');
     const cal = calibration().on, d = q.map(e => [e.s * (cal ? 1000 : 1), e.at(k)]), ok = d.filter(e => e[1] === e[1]);
     if (ok.length < 2) return empty(p, 'The line lies outside the vector field.');
     let lo = Math.min(...ok.map(e => e[1])), hi = Math.max(...ok.map(e => e[1]));
@@ -539,9 +645,9 @@
     if (!shown) return;
     const c = [0, 0, 0, 0]; shown.type.forEach(t => c[t]++);
     const n = c[1] + c[2] + c[3], m = k => fmt(PIV.meanStd(shown[k]).mean) + ' ' + unit(k), max = shown.speed.reduce((a, b) => b > a ? b : a, 0);
-    add('Vectors', n.toLocaleString('en-US') + ' (' + shown.w + ' x ' + shown.h + ')');
-    if (!$('mean').checked) { add('Accepted', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %'); }
-    add('Mean u', m('u')); add('Mean v', m('v')); add('Mean speed', m('speed')); add('Maximum speed', fmt(max) + ' ' + unit('speed'));
+    add('Vectors', n.toLocaleString('en-US')); add('Grid', shown.w + ' x ' + shown.h);
+    if (!$('mean').checked) { add('Valid', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %'); }
+    add('Mean u', m('u')); add('Mean v', m('v')); add('Mean magnitude', m('speed')); add('Maximum magnitude', fmt(max) + ' ' + unit('speed'));
   }
 
   /* ---------- Export ---------- */
@@ -564,12 +670,27 @@
     for (let i = 0; i < d.w * d.h; i++) if (d.type[i]) o.push([...first, n7(d.x[i % d.w]), n7(d.y[(i / d.w) | 0]), ...cols.map(k => n7(d[k][i])), d.type[i]]);
     return o;
   }
-  const stem = () => $('mean').checked ? 'piv_average' : 'piv_pair_' + String(S.pair + 1).padStart(4, '0');
+  /* Plain text formats of Tecplot and ParaView (legacy VTK). Rows are written with ascending y. */
+  function gridFile(kind) {
+    const d = shown, w = d.w, h = d.h, ys = Array.from({ length: h }, (_, j) => j), z = v => v === v ? String(+v.toPrecision(7)) : '0';
+    if (h > 1 && d.y[1] < d.y[0]) ys.reverse();
+    const at = f => ys.flatMap(j => Array.from({ length: w }, (_, i) => f(j * w + i, i, j)));
+    if (kind === 'tec') return ['TITLE = "Browser PIV"', 'VARIABLES = "x" "y" ' + cols.map(k => '"' + k + '"').join(' ') + ' "type"', 'ZONE I=' + w + ', J=' + h + ', F=POINT',
+      ...at((n, i, j) => [z(d.x[i]), z(d.y[j]), ...cols.map(k => z(d[k][n])), d.type[n]].join(' '))].join('\n') + '\n';
+    const o = ['# vtk DataFile Version 3.0', 'Browser PIV', 'ASCII', 'DATASET STRUCTURED_GRID', 'DIMENSIONS ' + w + ' ' + h + ' 1', 'POINTS ' + w * h + ' double',
+      ...at((n, i, j) => z(d.x[i]) + ' ' + z(d.y[j]) + ' 0'), 'POINT_DATA ' + w * h, 'VECTORS velocity double', ...at(n => z(d.u[n]) + ' ' + z(d.v[n]) + ' 0')];
+    for (const k of cols.slice(2)) o.push('SCALARS ' + k + ' double 1', 'LOOKUP_TABLE default', ...at(n => z(d[k][n])));
+    o.push('SCALARS type int 1', 'LOOKUP_TABLE default', ...at(n => d.type[n]));
+    return o.join('\n') + '\n';
+  }
+  $('saveTec').onclick = () => exporting(() => save(stem() + '.dat', new Blob([gridFile('tec')], { type: 'text/plain' })))();
+  $('saveVtk').onclick = () => exporting(() => save(stem() + '.vtk', new Blob([gridFile('vtk')], { type: 'text/plain' })))();
+  const stem = () => $('mean').checked ? 'piv_average' : 'piv_frame_' + String(S.pair + 1).padStart(4, '0');
   $('saveCsv').onclick = exporting(() => save(stem() + '.csv', csv([head(), ...rows(shown, [])])));
   $('saveAll').onclick = exporting(() => {
-    const o = [['pair', ...head()]];
-    S.raw.forEach((r, p) => { if (r) for (const q of rows(PIV.derive(field(p), calibration()), [p + 1])) o.push(q); });
-    return save('piv_all_pairs.csv', csv(o));
+    const o = [['frame', ...head()]];
+    S.raw.forEach((r, p) => { if (r) for (const q of rows(physical(field(p)), [p + 1])) o.push(q); });
+    return save('piv_all_frames.csv', csv(o));
   });
   $('saveProfile').onclick = exporting(() => {
     const L = calibration().on ? 'm' : 'px';
@@ -608,7 +729,7 @@
   $('runAll').onclick = () => run(allPairs());
   $('runOne').onclick = () => run([S.pair]);
   $('stop').onclick = () => { stop(); say('Analysis stopped.'); refresh(); };
-  $('steps').onsubmit = e => e.preventDefault();
+  $('side').onsubmit = e => e.preventDefault();
   const open = (files) => Images.fromFiles(files).then(openFrames).then(() => { $('example').value = ''; say(S.frames.length + ' images opened, ' + pairCount() + ' pairs.' + (S.frames.length % 2 && $('sequence').value === 'pairs' ? ' The last image has no partner and is ignored.' : '')); }).catch(fail);
   $('files').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) open(f); };
   $('stage').addEventListener('dragover', e => e.preventDefault());
@@ -623,24 +744,57 @@
   $('maskUndo').onclick = () => { S.masks.pop(); refresh(); };
   $('originClear').onclick = () => { S.origin = null; refresh(); };
   $('deleteUndo').onclick = () => { S.deleted.get(S.pair).pop(); S.valid.delete(S.pair); refresh(); };
-  $('viewSet').onclick = () => { const o = $('viewOpts'); o.hidden = !o.hidden; $('viewSet').setAttribute('aria-expanded', !o.hidden); draw(); };
-  $('quantity').onchange = () => { $('cMin').value = $('cMax').value = ''; remember(); refresh(); };
-  for (const id of ['vectors', 'every', 'vScale', 'cMin', 'cMax', 'opacity', 'frameAB', 'mean']) $(id).addEventListener('change', () => { remember(); refresh(); });
+  
+  $('maskClear').onclick = () => { S.masks = []; refresh(); };
+  $('lineClear').onclick = () => { S.line = null; refresh(); };
+  $('areaClear').onclick = () => { S.area = null; refresh(); };
+  $('clearAll').onclick = resetResults;
+  $('calClear').onclick = () => { for (const id of ['refPx', 'refMm', 'dt']) $(id).value = ''; S.scaleLine = null; S.valid.clear(); refresh(); };
+  $('autoScale').onclick = () => { $('cMin').value = $('cMax').value = ''; refresh(); };
+  $('meanU').onclick = () => { $('subU').value = +((num('subU') || 0) + PIV.meanStd(shown.u).mean).toPrecision(5); refresh(); };
+  $('meanV').onclick = () => { $('subV').value = +((num('subV') || 0) + PIV.meanStd(shown.v).mean).toPrecision(5); refresh(); };
+  $('toggle').onclick = () => { $('toggle').setAttribute('aria-pressed', !side()); refresh(); };
+  $('list').onchange = e => { const i = +e.target.value, s = $('sequence').value === 'series'; S.pair = Math.min(pairCount() - 1, s ? i : i >> 1); $('toggle').setAttribute('aria-pressed', String(s ? i > S.pair : i % 2 === 1)); refresh(); };
+  $('synMake').onclick = () => { $('sequence').value = 'pairs'; openFrames(examples.synthetic()).then(() => say('Synthetic images created. Select Analyze to process them.')).catch(fail); };
+  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
+
+  /* ---------- Menu bar and panels ---------- */
+
+  const menus = [...document.querySelectorAll('.menu')];
+  const closeMenus = () => menus.forEach(m => { m.lastElementChild.hidden = true; m.firstElementChild.setAttribute('aria-expanded', false); });
+  const openMenu = m => { closeMenus(); const u = m.lastElementChild; u.hidden = false; u.style.left = ''; m.firstElementChild.setAttribute('aria-expanded', true); const over = u.getBoundingClientRect().right - document.documentElement.clientWidth + 8; if (over > 0) u.style.left = -over + 'px'; };
+  function openPanel(name) {
+    document.querySelectorAll('.panel').forEach(p => { p.hidden = p.dataset.panel !== name; });
+    document.querySelectorAll('[data-open]').forEach(b => { if (b.dataset.open === name) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); });
+    if (S.tool) setTool(S.tool);
+    charts();
+  }
+  menus.forEach(m => {
+    m.firstElementChild.onclick = () => m.lastElementChild.hidden ? openMenu(m) : closeMenus();
+    m.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse' && menus.some(q => q !== m && !q.lastElementChild.hidden)) openMenu(m); });
+  });
+  document.querySelectorAll('[data-open]').forEach(b => { b.onclick = () => { closeMenus(); openPanel(b.dataset.open); }; });
+  document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); });
 
   const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'w1', 'w2', 'w3', 'w4', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
-  $('steps').addEventListener('change', e => {
+  const displayIds = new Set(['quantity', 'vectors', 'every', 'vScale', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV']);
+  $('side').addEventListener('change', e => {
     const id = e.target.id;
-    if (e.target.type === 'file' || id === 'example' || id === 'sequence') return;
+    if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;
+    if (id.startsWith('syn')) return remember();
+    if (id === 'quantity') $('cMin').value = $('cMax').value = '';
     if (id[0] === 'w' && id.length === 2) {
       // Windows may not grow from one pass to the next, and an empty pass ends the list
       for (let p = 2, prev = +$('w1').value; p <= 4; p++) { const s = $('w' + p); if (!prev) s.value = 0; else if (+s.value > prev) s.value = prev; prev = +s.value; }
     }
     if (analysisIds.has(id) && S.raw.some(Boolean)) say('Select Analyze to apply the changed settings.');
-    S.valid.clear();
+    if (!displayIds.has(id)) S.valid.clear();
     remember(); refresh();
   });
   const watch = new ResizeObserver(() => { draw(); charts(); });
-  watch.observe($('stage')); watch.observe($('data'));
+  watch.observe($('stage'));
 
+  openPanel('images'); probe([-1e9, -1e9]);
   openExample('karman').catch(fail);
 }
