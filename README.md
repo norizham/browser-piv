@@ -4,7 +4,7 @@ Particle image velocimetry (PIV) software that runs in a web browser. The algori
 [PIVlab](https://github.com/Shrediquette/PIVlab) by William Thielicke. Images are processed on the
 computer of the user and are not uploaded.
 
-Developed by Norizham A Razak. The name, description and developer shown on the page are set in `js/about.js`.
+Developed by Norizham A Razak, School of Aerospace Engineering, Universiti Sains Malaysia (USM). The name, description and developer shown on the page are set in `js/about.js`.
 
 ## Workflow
 
