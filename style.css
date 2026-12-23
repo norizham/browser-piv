@@ -46,7 +46,7 @@ select,input[type=number]{width:100%}
 .row,.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end}
 fieldset{border:0;margin:0;padding:0}legend{font-size:14px;color:var(--mute);padding:0 0 6px}
 legend{padding:0 0 6px!important}.limits{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.passes{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}.passes>*{padding-inline:5px}
+.passes{display:grid;gap:6px}.pass{display:grid;grid-template-columns:52px 1.3fr 1fr;gap:8px;align-items:center}.pass.head{align-items:end;font-size:13px;color:var(--mute)}.pass output{padding-left:11px;color:var(--mute)}
 #stage{position:relative;background:#050806;color:#dfeee5;min-height:0}
 #stage button{background:#121a15;border-color:#2b3a31;color:#eafff1}
 canvas{position:absolute;inset:0;display:block;width:100%;height:100%;cursor:grab;outline-offset:-2px}

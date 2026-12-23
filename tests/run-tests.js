@@ -57,6 +57,27 @@ for (const [name, [flow, limit]] of Object.entries(flows)) {
   check(name + ', root mean square error (px)', Math.sqrt(e / n), limit);
 }
 
+/* Free interrogation areas: correlation against a direct sum, then a four-pass analysis */
+{
+  for (const n of [14, 16, 30, 34, 38]) {
+    const a = new Float64Array(n * n), b = new Float64Array(n * n), o = new Float64Array(n * n), h = n / 2;
+    for (let i = 0; i < n * n; i++) { a[i] = Math.abs(Math.sin(i * 12.9)); b[i] = Math.abs(Math.sin(i * 7.3 + 1)); }
+    PIV.makeCorrelator(n, false)(a, b, o);
+    let e = 0;
+    for (let ly = -h; ly < h; ly++) for (let lx = -h; lx < h; lx++) {
+      let s = 0;
+      for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) s += a[y * n + x] * b[((y + ly + n) % n) * n + (x + lx + n) % n];
+      e = Math.max(e, Math.abs(s - o[(ly + h) * n + lx + h]));
+    }
+    check('correlation of ' + n + ' px windows, largest error', e, 1e-9);
+  }
+  const flow = (x, y) => [3 + (y - 192) * 0.01, -2], s = PIV.synthetic({ w: 384, h: 384, flow, seed: 5 });
+  const r = PIV.analyze(s.a, s.b, null, { windows: [100, 52, 26, 20], step: 40, subpixel: '3pt', deform: 'spline' });
+  let q = 0, c = 0;
+  for (let y = 2; y < r.h - 2; y++) for (let x = 2; x < r.w - 2; x++) { const f = flow(r.x[x], r.y[y]), i = y * r.w + x; q += (r.u[i] - f[0]) ** 2 + (r.v[i] - f[1]) ** 2; c += 2; }
+  check('four passes 100, 52, 26, 20 px, root mean square error (px)', Math.sqrt(q / c), 0.05);
+}
+
 /* 3. Signs and units: rotation of 0.03 rad per frame gives a vorticity of 0.06 per frame */
 {
   const w = 21, n = w * w, x = Float64Array.from({ length: w }, (_, i) => i * 8), u = new Float64Array(n), v = new Float64Array(n);

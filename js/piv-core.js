@@ -21,71 +21,105 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  /* ---------- Fast Fourier transform (radix 2, square, in place) ---------- */
+  /* ---------- Fast Fourier transform (Stockham, radices 4, 2, 3, 5 and any small prime) ---------- */
+
+  const factorize = n => {
+    const f = [];
+    while (n % 4 === 0) { f.push(4); n /= 4; }
+    for (let p = 2; n > 1; p++) while (n % p === 0) { f.push(p); n /= p; }
+    return f;
+  };
+  const isFast = n => Math.max(...factorize(n)) <= 13;
+  /* Smallest even size with factors 2, 3 and 5 that is not below n. */
+  function fastSize(n) {
+    for (let m = n + (n & 1); ; m += 2) { let q = m; for (const p of [2, 3, 5]) while (q % p === 0) q /= p; if (q === 1) return m; }
+  }
 
   const plans = new Map();
   function plan(n) {
     let p = plans.get(n);
     if (p) return p;
-    if (n < 2 || (n & (n - 1))) throw new Error('Transform size must be a power of two.');
-    const rev = new Uint32Array(n), cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
-    const bits = Math.log2(n);
-    for (let i = 0; i < n; i++) {
-      let r = 0;
-      for (let b = 0; b < bits; b++) if (i & (1 << b)) r |= 1 << (bits - 1 - b);
-      rev[i] = r;
-    }
-    for (let i = 0; i < n / 2; i++) {
-      cos[i] = Math.cos(2 * Math.PI * i / n);
-      sin[i] = Math.sin(2 * Math.PI * i / n);
-    }
-    p = { n, rev, cos, sin };
+    const cos = new Float64Array(n), sin = new Float64Array(n);
+    for (let i = 0; i < n; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = -Math.sin(2 * Math.PI * i / n); }
+    p = { n, factors: factorize(n), cos, sin, xr: new Float64Array(n * n), xi: new Float64Array(n * n) };
     plans.set(n, p);
     return p;
   }
 
-  /* Forward transform of n values starting at `off`, spaced by `st`. */
-  function fft1(re, im, off, st, p) {
-    const { n, rev, cos, sin } = p;
-    for (let i = 0; i < n; i++) {
-      const j = rev[i];
-      if (j > i) {
-        const a = off + i * st, b = off + j * st;
-        let t = re[a]; re[a] = re[b]; re[b] = t;
-        t = im[a]; im[a] = im[b]; im[b] = t;
-      }
-    }
-    for (let size = 2; size <= n; size <<= 1) {
-      const half = size >> 1, tw = n / size;
-      for (let s = 0; s < n; s += size) {
-        for (let k = 0, t = 0; k < half; k++, t += tw) {
-          const a = off + (s + k) * st, b = a + half * st;
-          const c = cos[t], d = sin[t];
-          const xr = re[b] * c + im[b] * d, xi = im[b] * c - re[b] * d;
-          re[b] = re[a] - xr; im[b] = im[a] - xi;
-          re[a] += xr; im[a] += xi;
+  /*
+   * Transforms all columns of an n x n array. Each stage works on whole rows of
+   * adjacent columns, which keeps memory access sequential.
+   */
+  function columns(re, im, p) {
+    const { n, factors, cos, sin } = p;
+    let ar = re, ai = im, br = p.xr, bi = p.xi, l = n, s = 1;
+    for (const r of factors) {
+      const m = l / r, tw = n / l;
+      for (let i = 0; i < m; i++) for (let j = 0; j < s; j++) {
+        const inp = q => (s * (i + m * q) + j) * n, outp = k => (s * (r * i + k) + j) * n;
+        if (r === 2) {
+          const a = inp(0), b = inp(1), c = outp(0), d = outp(1), wr = cos[i * tw], wi = sin[i * tw];
+          for (let x = 0; x < n; x++) {
+            const ur = ar[a + x], ui = ai[a + x], vr = ar[b + x], vi = ai[b + x], tr = ur - vr, ti = ui - vi;
+            br[c + x] = ur + vr; bi[c + x] = ui + vi;
+            br[d + x] = tr * wr - ti * wi; bi[d + x] = tr * wi + ti * wr;
+          }
+        } else if (r === 4) {
+          const a = inp(0), b = inp(1), c = inp(2), d = inp(3), e = outp(0), f = outp(1), g = outp(2), h = outp(3);
+          const w1r = cos[i * tw], w1i = sin[i * tw], w2r = cos[2 * i * tw], w2i = sin[2 * i * tw], w3r = cos[3 * i * tw], w3i = sin[3 * i * tw];
+          for (let x = 0; x < n; x++) {
+            const s0r = ar[a + x] + ar[c + x], s0i = ai[a + x] + ai[c + x], d0r = ar[a + x] - ar[c + x], d0i = ai[a + x] - ai[c + x];
+            const s1r = ar[b + x] + ar[d + x], s1i = ai[b + x] + ai[d + x], d1r = ar[b + x] - ar[d + x], d1i = ai[b + x] - ai[d + x];
+            br[e + x] = s0r + s1r; bi[e + x] = s0i + s1i;
+            let tr = d0r + d1i, ti = d0i - d1r;
+            br[f + x] = tr * w1r - ti * w1i; bi[f + x] = tr * w1i + ti * w1r;
+            tr = s0r - s1r; ti = s0i - s1i;
+            br[g + x] = tr * w2r - ti * w2i; bi[g + x] = tr * w2i + ti * w2r;
+            tr = d0r - d1i; ti = d0i + d1r;
+            br[h + x] = tr * w3r - ti * w3i; bi[h + x] = tr * w3i + ti * w3r;
+          }
+        } else {
+          for (let k = 0; k < r; k++) {
+            const o = outp(k);
+            for (let q = 0; q < r; q++) {
+              const a = inp(q), t = (i * k * tw + (q * k % r) * (n / r)) % n, wr = cos[t], wi = sin[t];
+              if (!q) for (let x = 0; x < n; x++) { const ur = ar[a + x], ui = ai[a + x]; br[o + x] = ur * wr - ui * wi; bi[o + x] = ur * wi + ui * wr; }
+              else for (let x = 0; x < n; x++) { const ur = ar[a + x], ui = ai[a + x]; br[o + x] += ur * wr - ui * wi; bi[o + x] += ur * wi + ui * wr; }
+            }
+          }
         }
       }
+      l = m; s *= r;
+      let t = ar; ar = br; br = t; t = ai; ai = bi; bi = t;
     }
+    if (ar !== re) { re.set(ar); im.set(ai); }
   }
+  function transpose(a, n) {
+    for (let y = 0; y < n; y++) for (let x = y + 1; x < n; x++) { const i = y * n + x, j = x * n + y, t = a[i]; a[i] = a[j]; a[j] = t; }
+  }
+  /* Two-dimensional transform. The result is transposed: index [kx * n + ky]. */
   function fft2(re, im, n) {
     const p = plan(n);
-    for (let y = 0; y < n; y++) fft1(re, im, y * n, 1, p);
-    for (let x = 0; x < n; x++) fft1(re, im, x, n, p);
+    columns(re, im, p);
+    transpose(re, n); transpose(im, n);
+    columns(re, im, p);
   }
 
   /*
    * Cross-correlation of two real n x n windows, zero lag at (n/2, n/2).
-   * Both windows are packed into one complex transform.
+   * Both windows are packed into one complex transform. The window size n may be any
+   * even number: sizes with large prime factors are zero-padded, and the circular
+   * correlation is recovered exactly by adding the lags that differ by n. The two
+   * transforms each transpose the data, so the result has the original orientation.
    */
   function makeCorrelator(n, linear) {
-    const m = linear ? 2 * n : n, mm = m * m;
+    const padded = linear || !isFast(n), m = padded ? fastSize(2 * n) : n, mm = m * m, wrap = padded && !linear;
     const re = new Float64Array(mm), im = new Float64Array(mm);
     const cr = new Float64Array(mm), ci = new Float64Array(mm);
     return function correlate(a, b, out) {
-      if (linear) {
+      if (padded) {
         let ma = 0, mb = 0;
-        for (let i = 0; i < n * n; i++) { ma += a[i]; mb += b[i]; }
+        if (linear) for (let i = 0; i < n * n; i++) { ma += a[i]; mb += b[i]; }
         ma /= n * n; mb /= n * n;
         re.fill(0); im.fill(0);
         for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
@@ -110,8 +144,13 @@
       fft2(cr, ci, m);
       const h = n / 2;
       for (let y = 0; y < n; y++) {
-        const sy = (y - h + m) % m;
-        for (let x = 0; x < n; x++) out[y * n + x] = cr[sy * m + (x - h + m) % m] / mm;
+        const ly = y - h, r0 = ((ly + m) % m) * m, r1 = ((ly + (ly < 0 ? n : m - n)) % m) * m;
+        for (let x = 0; x < n; x++) {
+          const lx = x - h, c0 = (lx + m) % m;
+          let s = cr[r0 + c0];
+          if (wrap) { const c1 = (lx + (lx < 0 ? n : m - n)) % m; s += cr[r0 + c1] + cr[r1 + c0] + cr[r1 + c1]; }
+          out[y * n + x] = s / mm;
+        }
       }
     };
   }
@@ -465,14 +504,15 @@
   /*
    * Analyzes one image pair.
    * a, b: { w, h, data } gray images scaled 0..1. mask: Uint8Array (1 = excluded) or null.
-   * o: { windows: [64, 32, 16], step, roi: [x, y, w, h] or null, subpixel: '3pt' | '2d',
+   * o: { windows: [64, 32, 16] (even sizes in px), step (of the first pass, default 50 %), roi: [x, y, w, h] or null, subpixel: '3pt' | '2d',
    *      deform: 'linear' | 'spline', linearCorrelation, noAutocorrelation, repeatLastPass }
    */
   function analyze(a, b, mask, o, progress) {
     if (a.w !== b.w || a.h !== b.h) throw new Error('The two images of a pair must have the same size.');
     const windows = o.windows.slice(), passes = windows.length;
+    if (!windows.length || windows.some(s => !(s >= 4) || s % 2)) throw new Error('Interrogation areas must be even numbers of at least 4 px.');
     const [rx, ry, W, H] = o.roi || [0, 0, a.w, a.h];
-    let ia = windows[0], step = o.step && passes === 1 ? o.step : ia / 2;
+    let ia = windows[0], step = o.step || ia / 2;
     if (W < ia || H < ia) throw new Error('The analysis region is smaller than the first interrogation window (' + ia + ' px).');
     const P = ia / 2, w = W + 2 * P, h = H + 2 * P;
     const crop = img => {

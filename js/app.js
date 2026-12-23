@@ -23,12 +23,6 @@
   };
   $('quantity').append(new Option('Image only', ''), ...Object.entries(Q).map(([k, q]) => new Option(q[0], k)));
   $('quantity').value = 'speed';
-  for (let p = 1; p <= 4; p++) {
-    if (p > 1) $('w' + p).append(new Option('Off', '0'));
-    for (const s of [256, 128, 64, 32, 16, 8]) if (p > 1 || s > 8) $('w' + p).append(new Option(s, s));
-    $('w' + p).value = [64, 32, 16, 0][p - 1];
-  }
-
   const S = {
     frames: [], get: null, size: null, pair: 0, raw: [], valid: new Map(), deleted: new Map(),
     masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null,
@@ -45,6 +39,10 @@
     roi: S.roi, masks: S.masks, origin: S.origin
   });
   function applyFields(fields) {
+    if (fields && fields.w1 && !fields.passes) { // settings of an earlier version, where unused passes were 0
+      fields = { ...fields, passes: String([1, 2, 3, 4].filter(p => +fields['w' + p] > 0).length || 3), step1: String(fields.w1 / 2) };
+      for (let p = 2; p <= 4; p++) if (!(+fields['w' + p] > 0)) delete fields['w' + p];
+    }
     for (const e of saved) {
       const v = fields && fields[e.id];
       if (e.type === 'checkbox') { if (typeof v === 'boolean') e.checked = v; }
@@ -67,11 +65,27 @@
   });
   function windowList() {
     const l = [];
-    for (let p = 1; p <= 4; p++) { const s = +$('w' + p).value; if (!s) break; l.push(s); }
+    for (let p = 1; p <= +$('passes').value; p++) l.push(num('w' + p));
     return l;
   }
+  /* Rounds typed sizes to even numbers and keeps each area no larger than the one before. */
+  function checkPasses(changed) {
+    const n = +$('passes').value, notes = [];
+    for (let p = 1, prev = 1024; p <= 4; p++) {
+      const typed = num('w' + p), s = Math.min(prev, Math.max(8, Math.round((typed ?? prev / 2) / 2) * 2));
+      if (p <= n && typed !== s) notes.push('Pass ' + p + ' was set to ' + s + ' px. ' + (typed > prev ? 'An area cannot be larger than in the pass before.' : 'Areas are even numbers from 8 to 1024 px.'));
+      $('w' + p).value = s; prev = s;
+      $('passRow' + p).hidden = p > n;
+      if (p > 1) $('step' + p).textContent = s / 2;
+    }
+    const w1 = num('w1');
+    if (changed === 'w1' || !(num('step1') > 0)) $('step1').value = w1 / 2;
+    $('step1').value = Math.min(w1, Math.max(1, Math.round(num('step1'))));
+    if (changed && notes.length) say(notes.join(' '));
+    return !notes.length;
+  }
   const pivSettings = () => ({
-    windows: windowList(), roi: S.roi, subpixel: $('subpixel').value, deform: $('deform').value,
+    windows: windowList(), step: num('step1'), roi: S.roi, subpixel: $('subpixel').value, deform: $('deform').value,
     linearCorrelation: $('linearCorrelation').checked, repeatLastPass: $('repeatLastPass').checked, noAutocorrelation: $('noAutocorrelation').checked
   });
   function calibration() {
@@ -297,7 +311,7 @@
     }
     if (n) $('list').value = frameIndex(S.pair, side());
     const l = windowList(), c = calibration();
-    $('stepText').textContent = 'Step: ' + l[l.length - 1] / 2 + ' px (50 %).';
+    $('stepText').textContent = 'Vector spacing of the result: ' + (l.length > 1 ? l[l.length - 1] / 2 : num('step1')) + ' px.';
     $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'Region inactive. The full image is analyzed.';
     $('calText').textContent = c.on ? 'Scale: ' + fmt(c.scale * 1e6) + ' µm/px. One px/frame equals ' + fmt(c.scale / c.dt) + ' m/s.' : 'Results are in pixels per frame until distance and time step are given.';
     $('limText').textContent = 'Limits of u and v (' + unit('u') + ')';
@@ -751,7 +765,7 @@
       const o = JSON.parse(await e.target.files[0].text());
       if (!o || typeof o.fields !== 'object') throw new Error('This file does not contain settings of this program.');
       const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
-      applyFields(o.fields);
+      applyFields(o.fields); checkPasses();
       const r = o.roi;
       S.roi = Array.isArray(r) && r.length === 4 && r.every(q => Number.isInteger(q) && q >= 0) && S.size && r[0] + r[2] <= S.size.w && r[1] + r[3] <= S.size.h ? r : null;
       S.masks = Array.isArray(o.masks) ? o.masks.filter(m => Array.isArray(m) && m.length > 2 && m.every(point)) : [];
@@ -816,24 +830,21 @@
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
   addEventListener('keydown', e => { if (e.key === 'Escape') closeMenus(); });
 
-  const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'w1', 'w2', 'w3', 'w4', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
+  const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'passes', 'w1', 'w2', 'w3', 'w4', 'step1', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
   const displayIds = new Set(['quantity', 'vectors', 'every', 'vScale', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV']);
   $('side').addEventListener('change', e => {
     const id = e.target.id;
     if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;
     if (id.startsWith('syn')) return remember();
     if (id === 'quantity') $('cMin').value = $('cMax').value = '';
-    if (id[0] === 'w' && id.length === 2) {
-      // Windows may not grow from one pass to the next, and an empty pass ends the list
-      for (let p = 2, prev = +$('w1').value; p <= 4; p++) { const s = $('w' + p); if (!prev) s.value = 0; else if (+s.value > prev) s.value = prev; prev = +s.value; }
-    }
-    if (analysisIds.has(id) && S.raw.some(Boolean)) say('Select Analyze to apply the changed settings.');
+    const passesOk = /^(passes|w[1-4]|step1)$/.test(id) ? checkPasses(id) : true;
+    if (passesOk && analysisIds.has(id) && S.raw.some(Boolean)) say('Select Analyze to apply the changed settings.');
     if (!displayIds.has(id)) S.valid.clear();
     remember(); refresh();
   });
   const watch = new ResizeObserver(() => { draw(); charts(); });
   watch.observe($('stage'));
 
-  openPanel('images'); probe([-1e9, -1e9]);
+  checkPasses(); openPanel('images'); probe([-1e9, -1e9]);
   openExample('karman').catch(fail);
 }
