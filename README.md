@@ -10,8 +10,10 @@ Developed by Norizham A Razak, School of Aerospace Engineering, Universiti Sains
 
 The menu bar follows PIVlab. Entries marked as planned are not available yet.
 
+The experiment planner in the **Analysis** menu suggests the measurement mode, times and settings before recording.
+
 1. **File:** select the measurement mode (dual frame dual pulse, single frame dual pulse or streak velocimetry), load TIFF, PNG, JPEG or BMP images, export results and journal figures, save and load sessions.
-2. **Image settings:** enhance the images, define a region of interest and draw masks.
+2. **Image settings:** check the image quality, enhance the images, define a region of interest and draw masks.
 3. **Analysis:** select one to four passes with decreasing interrogation areas, or the ensemble correlation of all frames, and start the analysis.
 4. **Validation:** reject outliers and interpolate missing vectors.
 5. **Spatial calibration:** mark a known distance and enter the time step in milliseconds or the frame rate in frames per second. Results are then in SI (International System of Units) units.
@@ -61,6 +63,7 @@ npx http-server
 | `js/piv-core.js` | Analysis engine, also usable in Node.js |
 | `js/piv-worker.js` | Background thread for the analysis |
 | `js/images.js` | Image decoding |
+| `js/planner.js` | Experiment planner |
 | `js/session.js` | Session files |
 | `js/figure.js` | SVG and PNG figures |
 | `js/matfile.js` | MATLAB files |

@@ -1324,6 +1324,110 @@
   $('synMake').onclick = () => { $('sequence').value = 'pairs'; openFrames(examples.synthetic()).then(() => say('Synthetic images created. Select Analyze to process them.')).catch(fail); };
   $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.noImages = false; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); S.times = {}; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
 
+  /* ---------- Experiment planner ---------- */
+
+  $('plCamera').append(...Object.entries(Planner.cameras).map(([k, c]) => new Option(c[0], k)));
+  const time = t => t >= 0.1 ? fmt(t) + ' s' : t >= 1e-3 ? fmt(t * 1000) + ' ms' : fmt(t * 1e6) + ' µs';
+  function planInput() {
+    const v = id => { const q = num(id); return q > 0 ? q : null; }, gap = num('plGap');
+    const i = { w: v('plW'), h: v('plH'), fps: v('plFps'), view: v('plView') && v('plView') / 1000, speed: v('plSpeed'), diameter: v('plD') || 3, light: $('plLight').value, gap: gap > 0 ? gap / 1e6 : null };
+    return i.w && i.h && i.fps && i.view && i.speed ? i : null;
+  }
+  let planned = null;
+  function showPlan() {
+    const i = planInput(), out = $('plOut');
+    $('plGapRow').hidden = $('plLight').value !== 'pulsed';
+    out.replaceChildren(); planned = null;
+    if (!i) { out.append(Object.assign(document.createElement('p'), { className: 'note', textContent: 'Enter the camera, the view width and the largest flow speed.' })); return; }
+    const p = Planner.plan(i), pixel = num('plPixel'), one = q => +q.toPrecision(3);
+    planned = { i, p };
+    const card = (key, title, verdict, rows) => {
+      const d = document.createElement('div'), l = document.createElement('dl'), b = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Use these settings' });
+      d.className = 'plan' + (p.best === key ? ' best' : '');
+      d.append(Object.assign(document.createElement('h3'), { textContent: title }), Object.assign(document.createElement('p'), { textContent: (p.best === key ? 'Recommended. ' : '') + verdict }), l);
+      l.append(...rows.flatMap(([a, q]) => [Object.assign(document.createElement('dt'), { textContent: a }), Object.assign(document.createElement('dd'), { textContent: q })]));
+      if (p[key].ok || key === 'pair' && i.light === 'pulsed') { b.onclick = () => usePlan(key); d.append(b); }
+      return d;
+    };
+    const head = document.createElement('dl');
+    head.className = 'plain';
+    head.append(...[['Scale', fmt(p.scale * 1e6) + ' µm/px'], ...(pixel > 0 ? [['Magnification', fmt(pixel * 1e-6 / p.scale)]] : []), ['Movement at ' + fmt(i.fps) + ' fps', fmt(one(p.shift)) + ' px'], ['Longest light time for sharp particles', time(p.blur)]]
+      .flatMap(([a, q]) => [Object.assign(document.createElement('dt'), { textContent: a }), Object.assign(document.createElement('dd'), { textContent: q })]));
+    const pulsed = i.light === 'pulsed', px = q => fmt(one(q)) + ' px', needs = 'A light source with two short pulses is needed.';
+    const cards = {
+      series: card('series', 'Dual frame, continuous recording', p.series.ok ? 'Consecutive images are used as pairs.' : 'The particles move ' + px(p.shift) + ' between images. The limit for this camera is ' + p.limit / 4 + ' px.',
+        p.series.ok ? [['Frame rate', fmt(one(p.series.fps)) + ' fps'], ['Exposure or light time', 'up to ' + time(p.series.exposure)], ['Movement', px(p.series.move)], ['First area', p.series.window + ' px']] : []),
+      pair: card('pair', 'Dual frame, dual pulse', !pulsed ? needs : !p.pair.known ? 'Possible if the camera can start the second exposure within ' + time(p.pair.dt) + ' after the first one.' : p.pair.ok ? 'The first pulse is at the end of image A, the second at the start of image B.' : 'The gap between two exposures is longer than the time between the pulses.',
+        pulsed ? [['Time between pulses', time(p.pair.dt)], ['Pulse length', 'up to ' + time(p.pair.pulse)], ['Movement', px(p.pair.move)], ['First area', p.pair.window + ' px']] : []),
+      single: card('single', 'Single frame, dual pulse', pulsed ? 'Both pulses are recorded in one exposure. The flow needs one main direction.' : needs,
+        pulsed ? [['Time between pulses', time(p.single.dt)], ['Pulse length', 'up to ' + time(p.single.pulse)], ['Movement', px(p.single.move)], ['First area', p.single.window + ' px']] : []),
+      streak: card('streak', 'Streak velocimetry', p.streak.ok ? 'One longer exposure with continuous light. The flow needs one main direction.' : 'The exposure would be longer than the time between images at this frame rate.',
+        [['Exposure or light time', time(p.streak.exposure)], ['Path of the particles', px(p.streak.move)]])
+    };
+    out.append(head, ...Object.keys(cards).sort((a, b) => (b === p.best) - (a === p.best) || p[b].ok - p[a].ok).map(k => cards[k]));
+  }
+  /* Enters the planned values in the analysis and calibration settings. */
+  function usePlan(key) {
+    const { i, p } = planned, q = p[key], set = (id, v) => { $(id).value = v; }, r = v => +v.toPrecision(4);
+    set('mode', key === 'single' || key === 'streak' ? key : 'dual'); syncMode();
+    if (mode() === 'dual') {
+      set('sequence', key === 'series' ? 'series' : 'pairs');
+      const w = q.window; set('passes', w > 64 ? 4 : w > 32 ? 3 : 2);
+      set('w1', w); set('step1', w / 2);
+      for (let k = 2; k <= 4; k++) set('w' + k, Math.max(16, Math.round(w / 2 ** (k - 1) / 2) * 2));
+      checkPasses();
+    } else if (key === 'single') { set('sgW1', q.window); set('sgW2', Math.min(48, q.window)); set('sgMin', r(q.min)); set('sgMax', q.max); } else { set('skMin', r(q.min)); set('skMax', q.max); set('skD', r(i.diameter)); }
+    if (key === 'series') { set('dt', r(q.fps)); set('dtUnit', 'fps'); } else { set('dt', r((key === 'streak' ? q.exposure : q.dt) * 1e6)); set('dtUnit', 'us'); }
+    lastUnit = $('dtUnit').value;
+    set('refPx', i.w); set('refMm', r(i.view * 1000)); S.scaleLine = null;
+    remember(); clearFrameMasks(); resetResults();
+    say('The planned settings and the calibration are set. The frames must be recorded with these values.');
+  }
+  $('plCamera').onchange = () => { const c = Planner.cameras[$('plCamera').value]; ['plW', 'plH', 'plPixel', 'plFps'].forEach((id, k) => { if (c[k + 1]) $(id).value = c[k + 1]; }); showPlan(); };
+  document.querySelector('[data-panel="planner"]').addEventListener('input', showPlan);
+
+  /* ---------- Image quality ---------- */
+
+  $('qualityRun').onclick = async () => {
+    try {
+      if (!S.frames.length || S.noImages) throw new Error('Load images first.');
+      $('qualityOut').replaceChildren();
+      say('Checking the images.');
+      const m = mode(), a = await S.get(frameIndex(S.pair, 0)), b = m === 'dual' ? await S.get(frameIndex(S.pair, 1)) : null, mask = maskArray(S.pair), [, , W, H] = S.roi || [0, 0, a.w, a.h];
+      await new Promise(q => setTimeout(q, 30));
+      const q = PIV.imageQuality(a, S.roi), list = [], add = (level, name, value, text) => list.push({ level, name, value, text });
+      if (q.brightness < 0.12) add(1, 'Brightness', fmt(Math.round(100 * q.brightness)) + ' % of full scale', 'The particles are dark. More light, a longer exposure or more gain is recommended.');
+      else add(0, 'Brightness', fmt(Math.round(100 * q.brightness)) + ' % of full scale', 'Good.');
+      if (q.saturated > 0.002) add(1, 'Saturated pixels', fmt(100 * q.saturated) + ' %', 'Bright regions are cut off. Less light is recommended, or a mask over reflections.');
+      add(q.contrast < 4 ? 2 : q.contrast < 8 ? 1 : 0, 'Particles compared with noise', q.contrast > 200 ? 'very high' : fmt(+q.contrast.toPrecision(2)) + ' times', q.contrast < 4 ? 'Particles hardly stand out. More light or larger particles are needed.' : q.contrast < 8 ? 'Usable. More light improves the result.' : 'Good.');
+      if (m !== 'streak') {
+        const small = q.diameter < 1.8, large = q.diameter > 6;
+        add(small || large ? 1 : 0, 'Particle image diameter', q.diameter <= 1.5 ? 'below 2 px' : fmt(+q.diameter.toPrecision(2)) + ' px', small ? 'Small particles pull the displacement to whole pixels. A slightly defocused lens or a smaller aperture helps.' : large ? 'Large particles need large areas. A sharper focus is recommended.' : 'Good. The best range is 2 to 4 px.');
+        const set = modeSettings(), win = set.windows[set.windows.length - 1], n = q.density * win * win / (m === 'single' ? 2 : 1), pool = ensembleMode() ? pairCount() : 1;
+        // Limits from image pairs with known motion: below 1.2 more than 20 % outliers, below 4 up to 10 %
+        const [low, good] = m === 'single' ? [3, 6] : [1.2, 4];
+        add(n * pool < low ? 2 : n * pool < good ? 1 : 0, 'Particles per final area (' + win + ' px)', fmt(+n.toPrecision(2)) + (pool > 1 ? ' x ' + pool + ' frames' : ''), n * pool < good ? 'At least ' + good + ' are recommended: ' + (n > 0 ? Math.ceil(win * Math.sqrt(good / n) / 8) * 8 + ' px areas, ' : '') + (m === 'dual' ? 'ensemble correlation ' : '') + 'or more particles.' : 'Good.');
+      }
+      const clean = z => PIV.preprocess(z, { background: null, roi: S.roi });
+      if (m === 'dual') {
+        const big = [256, 128, 64, 32].find(z => z <= Math.min(W, H) / 3) || 32, f = PIV.validateField(PIV.analyze(clean(a), clean(b), mask, { windows: [big], roi: S.roi, subpixel: '3pt', deform: 'linear' }), { medianThreshold: 3, stdThreshold: 7 });
+        const d = Float64Array.from(f.u, (u, k) => Math.hypot(u, f.v[k])), max = PIV.percentile(d, 0.98), first = windowList()[0], share = f.type.reduce((s, t) => s + (t === 1), 0) / Math.max(1, f.type.reduce((s, t) => s + (t > 0), 0));
+        if (share < 0.7) add(2, 'Largest movement', 'not clear', 'Images A and B do not match well. Check the pairing of the images and the time between them.');
+        else add(max > first / 2 ? 2 : max > first / 4 * 1.2 ? 1 : max < 1 ? 1 : 0, 'Largest movement', fmt(+max.toPrecision(3)) + ' px', max > first / 4 * 1.2 ? 'A first area of at least ' + Math.ceil(4 * max / 8) * 8 + ' px is recommended, now ' + first + ' px. A shorter time step also helps.' : max < 1 ? 'Small movement gives a large relative error. A longer time step is recommended.' : 'Good for the first area of ' + first + ' px.');
+      }
+      if (m === 'streak') {
+        const s = streakSettings(), t = PIV.findStreaks(clean(a), mask, s), n = t.x.length, len = Float64Array.from(t.u, (u, k) => Math.hypot(u, t.v[k])), per = n / (W * H) * Math.PI * s.radius ** 2, r = t.rejected, all = n + r.border + r.length + r.overlap;
+        add(n < 20 ? 2 : per < 4 ? 1 : 0, 'Streaks found', String(n), n < 20 ? 'Too few streaks. Check the brightness threshold and the path lengths.' : per < 4 ? 'About ' + fmt(+per.toPrecision(2)) + ' per averaging circle. A larger radius or more particles is recommended.' : 'Good.');
+        if (n) { const mid = PIV.percentile(len, 0.5); add(mid < 4 * s.diameter ? 1 : 0, 'Typical path length', fmt(+mid.toPrecision(3)) + ' px', mid < 4 * s.diameter ? 'Short streaks give a large relative error. A longer exposure is recommended.' : 'Good.'); }
+        if (all) add(r.overlap / all > 0.25 ? 1 : 0, 'Crossing streaks', fmt(+(100 * r.overlap / all).toPrecision(2)) + ' %', r.overlap / all > 0.25 ? 'Fewer particles or a shorter exposure is recommended.' : 'Good.');
+      }
+      const worst = Math.max(...list.map(e => e.level));
+      $('qualityOut').replaceChildren(Object.assign(document.createElement('p'), { textContent: ['The images are suitable.', 'The images are usable. The marked points can be improved.', 'These images are unlikely to give good vectors. See the marked points.'][worst] }),
+        ...list.map(e => { const d = document.createElement('div'); d.className = 'check-row l' + e.level; d.append(Object.assign(document.createElement('strong'), { textContent: ['✓ ', '! ', '✕ '][e.level] + e.name + ': ' + e.value }), Object.assign(document.createElement('p'), { className: 'note', textContent: e.text })); return d; }));
+      say('Image check of frame ' + (S.pair + 1) + ' finished.');
+    } catch (e) { fail(e); }
+  };
+
   /* ---------- Menu bar and panels ---------- */
 
   const menus = [...document.querySelectorAll('.menu')];
@@ -1349,7 +1453,7 @@
   $('side').addEventListener('change', e => {
     const id = e.target.id;
     if (e.target.type === 'file' || ['example', 'mode', 'sequence', 'list', 'pair'].includes(id)) { if (id === 'mode') remember(); return; }
-    if (id.startsWith('syn')) return remember();
+    if (id.startsWith('syn') || /^pl[A-Z]/.test(id)) return remember();
     if (/^am[A-Z]/.test(id)) { remember(); if (S.autoMasks.has(S.pair)) makeAutoMasks([S.pair]); return; } // keeps the visible mask up to date
     if (id === 'quantity') $('cMin').value = $('cMax').value = '';
     const passesOk = /^(passes|w[1-4]|step1)$/.test(id) ? checkPasses(id) : true;
@@ -1369,6 +1473,6 @@
     return [Object.assign(document.createElement('dt'), { textContent: k }), dd];
   }));
 
-  checkPasses(); syncMode(); openPanel('images'); probe([-1e9, -1e9]);
+  showPlan(); checkPasses(); syncMode(); openPanel('images'); probe([-1e9, -1e9]);
   openExample('karman').catch(fail);
 }

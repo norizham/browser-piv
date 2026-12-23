@@ -69,3 +69,7 @@ a{color:var(--link)}
 @media(max-width:760px){body{height:auto}main{grid-template-columns:minmax(0,1fr)}#stage{order:-1;height:52vh}#side{border:0}#side>.panel{min-height:0}.brand{padding-top:10px;width:100%}.menu button{padding:6px 9px}}
 #viewRow{margin-bottom:8px}#viewRow[hidden]{display:none}
 div[data-mode]{display:contents}
+dl.plain{margin:14px 0}
+.plan{border:1px solid var(--line);border-radius:6px;padding:12px;margin:0 0 12px}.plan.best{border-color:var(--link)}.plan h3{margin:0 0 4px;font-size:15px}.plan p{margin:0 0 8px}.plan button{margin-top:10px}
+.check-row{border-top:1px solid var(--line);padding:10px 0}.check-row p{margin:2px 0 0}.check-row.l1 strong{color:light-dark(#8a5a00,#ffc857)}.check-row.l2 strong{color:light-dark(#b3261e,#ff8a80)}
+#side:has([data-panel=planner]:not([hidden])) .tools,#side:has([data-panel=planner]:not([hidden])) .quick,#side:has([data-panel=quality]:not([hidden])) .quick{display:none}

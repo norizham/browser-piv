@@ -175,4 +175,18 @@ for (const [name, flow] of [['shear', (x, y) => [8 + (y - 270) * 0.02, 1]], ['je
   check('streaks, ' + name + ', median error of the path length (px), ' + d.length + ' streaks', at(d, 0.5), 0.3);
   check('streaks, ' + name + ', 90th percentile of the error (px)', at(d, 0.9), 1);
 }
+
+/* 9. Image quality: particle diameter and noise */
+for (const d of [2.5, 4, 6]) {
+  const q = PIV.imageQuality(PIV.synthetic({ w: 384, h: 384, flow: () => [2, 1], diameter: d, density: 0.01, noise: 0.06, seed: 2 }).a);
+  check('measured particle diameter of ' + d + ' px, error (px)', Math.abs(q.diameter - d), 0.3);
+}
+
+/* 10. Experiment planner: 720 x 540 px camera, 539 fps, view width 100 mm */
+{
+  const plan = q => require('../js/planner.js').plan({ w: 720, h: 540, fps: 539, view: 0.1, speed: 5, diameter: 3, light: 'continuous', gap: null, ...q });
+  check('planner, movement at 5 m/s, error (px)', Math.abs(plan({}).shift - 5 / 539 / 0.1 * 720), 1e-9);
+  const best = [[{}, 'streak'], [{ light: 'pulsed' }, 'single'], [{ light: 'pulsed', gap: 5e-5 }, 'pair'], [{ speed: 0.1 }, 'series']];
+  check('planner, cases with another recommendation', best.filter(([q, b]) => plan(q).best !== b).length, 0);
+}
 process.exitCode = failed ? 1 : 0;

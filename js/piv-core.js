@@ -1156,6 +1156,34 @@
     return mode === 'single' ? analyzeSingle(a, mask, o, progress) : mode === 'streak' ? analyzeStreaks(a, mask, o) : analyze(a, b, mask, o, progress);
   }
 
+  /* ---------- Image quality ---------- */
+
+  /*
+   * Particle image diameter (px, where the brightness falls to 1/e^2), noise, number of particles and brightness.
+   * The diameter follows from the autocorrelation at shifts of one and two pixels, which contain no noise.
+   */
+  function imageQuality(img, roi) {
+    const [rx, ry, w, h] = roi || [0, 0, img.w, img.h], n = w * h, d = new Float64Array(n);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d[y * w + x] = img.data[(y + ry) * img.w + x + rx];
+    const top = percentile(d, 0.998), full = d.reduce((s, q) => s + (q >= 0.996 ? 1 : 0), 0) / n, back = boxMean(d, w, h, 33, true), z = d.map((q, i) => q - back[i]);
+    let c0 = 0, c1 = 0, c2 = 0;
+    for (let y = 0; y < h - 2; y++) for (let x = 0; x < w - 2; x++) {
+      const i = y * w + x, q = z[i];
+      c0 += q * q; c1 += q * (z[i + 1] + z[i + w]) / 2; c2 += q * (z[i + 2] + z[i + 2 * w]) / 2;
+    }
+    const m = (w - 2) * (h - 2), clean = c1 > 0 && c2 > 0 && c1 > c2, sigma2 = clean ? 1.5 / Math.log(c1 / c2) : NaN;
+    const noise = clean ? Math.sqrt(Math.max(0, c0 - c1 * Math.cbrt(c1 / c2)) / m) : Math.sqrt(c0 / m);
+    // Particles: local maxima clearly above the noise
+    const g = separable(z, w, h, gaussKernel(3, 0.8)), limit = Math.max(4 * noise * 0.45, 0.12 * percentile(g, 0.998)), peaks = [];
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x, q = g[i];
+      if (q > limit && q > g[i - 1] && q >= g[i + 1] && q > g[i - w] && q >= g[i + w] && q > g[i - w - 1] && q > g[i - w + 1] && q >= g[i + w - 1] && q >= g[i + w + 1]) peaks.push(z[i]);
+    }
+    const peak = peaks.length ? percentile(Float64Array.from(peaks), 0.5) : 0;
+    return { diameter: clean ? Math.sqrt(8 * sigma2) : 1.5, // smaller than about 2 px without a measurable shape
+ noise, density: peaks.length / n, brightness: top, saturated: full, contrast: noise > 0 ? peak / noise : Infinity };
+  }
+
   /* ---------- Automatic masks ---------- */
 
   /* Squared distance to the nearest marked pixel (Felzenszwalb and Huttenlocher 2012). */
@@ -1416,5 +1444,5 @@
     return { a: { w, h, data: a }, b: { w, h, data: b } };
   }
 
-  return { process, analyzeSingle, findStreaks, analyzeStreaks, ensembleStart, ensembleSum, ensembleAdd, ensembleMerge, ensembleEnd, autoMask, inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
+  return { imageQuality, process, analyzeSingle, findStreaks, analyzeStreaks, ensembleStart, ensembleSum, ensembleAdd, ensembleMerge, ensembleEnd, autoMask, inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
 });

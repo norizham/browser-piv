@@ -13,8 +13,8 @@
   <div class="brand"><h1 id="appName">Browser PIV</h1><button type="button" id="devLine" data-open="about" hidden></button></div>
   <nav aria-label="Main menu">
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m0">File</button><ul id="m0" hidden><li><button type="button" id="newSession">New session</button></li><li><button type="button" data-open="images">Load images</button></li><li><button type="button" data-open="settings">Import settings</button></li><li><button type="button" data-open="session">Load session</button></li><li><button type="button" data-open="settings">Save current settings</button></li><li><button type="button" data-open="session">Save session</button></li><li><button type="button" data-open="export">Still image</button></li><li><button type="button" data-open="export">Text file</button></li><li><button type="button" data-open="export">MAT file</button></li><li><button type="button" data-open="export">Tecplot file</button></li><li><button type="button" data-open="export">ParaView VTK</button></li></ul></div>
-    <div class="menu"><button type="button" aria-expanded="false" aria-controls="m1">Image settings</button><ul id="m1" hidden><li><button type="button" disabled>Camera calibration (lens / distortion) (planned)</button></li><li><button type="button" data-open="pre">Image pre-processing / enhancement</button></li><li><button type="button" data-open="roi">Define region of interest</button></li><li><button type="button" data-open="mask">Define masks (exclude regions from analysis)</button></li></ul></div>
-    <div class="menu"><button type="button" aria-expanded="false" aria-controls="m2">Analysis</button><ul id="m2" hidden><li><button type="button" data-open="piv">PIV settings</button></li><li><button type="button" disabled>Stereo PIV settings (planned)</button></li><li><button type="button" data-open="analyze">ANALYZE!</button></li></ul></div>
+    <div class="menu"><button type="button" aria-expanded="false" aria-controls="m1">Image settings</button><ul id="m1" hidden><li><button type="button" disabled>Camera calibration (lens / distortion) (planned)</button></li><li><button type="button" data-open="pre">Image pre-processing / enhancement</button></li><li><button type="button" data-open="quality">Image quality check</button></li><li><button type="button" data-open="roi">Define region of interest</button></li><li><button type="button" data-open="mask">Define masks (exclude regions from analysis)</button></li></ul></div>
+    <div class="menu"><button type="button" aria-expanded="false" aria-controls="m2">Analysis</button><ul id="m2" hidden><li><button type="button" data-open="piv">PIV settings</button></li><li><button type="button" disabled>Stereo PIV settings (planned)</button></li><li><button type="button" data-open="analyze">ANALYZE!</button></li><li><button type="button" data-open="planner">Experiment planner</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m3">Validation</button><ul id="m3" hidden><li><button type="button" data-open="valid">Velocity based validation</button></li><li><button type="button" data-open="validImg">Image based validation</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m4">Spatial calibration (px → mm)</button><ul id="m4" hidden><li><button type="button" data-open="cal">Calibrate using current image</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m5">Plot</button><ul id="m5" hidden><li><button type="button" data-open="derive">Spatial: Derive parameters / modify data</button></li><li><button type="button" data-open="temporal">Temporal: Derive parameters</button></li><li><button type="button" data-open="plot">Modify plot appearance</button></li><li><button type="button" data-open="stream">Streamlines</button></li><li><button type="button" data-open="dist">Markers / distance / angle</button></li><li><button type="button" disabled>Correlation matrices (planned)</button></li></ul></div>
@@ -33,6 +33,7 @@
       <label class="file primary" for="files">Load images<input id="files" type="file" multiple accept="image/*,.tif,.tiff,.bmp"></label>
       <p class="note">Supported formats are TIFF (8 and 16 bit, multi-page), PNG, JPEG and BMP. Files stay on this computer and can also be dropped on the viewer.</p>
       <div data-mode="dual"><label for="sequence">Sequencing style</label><select id="sequence"><option value="pairs">Pairwise: 1-2, 3-4, 5-6</option><option value="series">Time-resolved: 1-2, 2-3, 3-4</option></select></div>
+      <div class="row"><button type="button" data-open="planner">Plan experiment</button><button type="button" data-open="quality">Check images</button></div>
       <label for="list">Image list</label><select id="list" size="4"></select>
       <p class="note" id="imsize"></p>
       <label for="example">Example data</label><select id="example"><option value="">Choose an example</option><option value="karman">Vortex street (PIVlab example)</option><option value="single">Dual pulse in one image: vortex in a flow</option><option value="streak">Particle streaks: vortex in a flow</option><option value="synthetic">Synthetic particle images</option></select>
@@ -50,6 +51,22 @@
       <label class="check"><input type="checkbox" id="stretch">Auto contrast stretch</label>
       <label class="check"><input type="checkbox" id="background">Subtract average intensity (background)</label>
       <label class="check"><input type="checkbox" id="showPre">Preview pre-processed image</label>
+    </section>
+    <section class="panel" data-panel="planner" hidden>
+      <h2>Experiment planner</h2>
+      <label for="plCamera">Camera</label><select id="plCamera"></select>
+      <div class="two"><span><label for="plW">Image width (px)</label><input type="number" id="plW" value="720" min="1"></span><span><label for="plH">Image height (px)</label><input type="number" id="plH" value="540" min="1"></span></div>
+      <div class="two"><span><label for="plPixel">Pixel size (µm)</label><input type="number" id="plPixel" value="6.9" min="0" step="any"></span><span><label for="plFps">Highest frame rate (fps)</label><input type="number" id="plFps" value="539" min="0" step="any"></span></div>
+      <div class="two"><span><label for="plView">View width (mm)</label><input type="number" id="plView" value="100" min="0" step="any"></span><span><label for="plSpeed">Largest speed (m/s)</label><input type="number" id="plSpeed" value="5" min="0" step="any"></span></div>
+      <div class="two"><span><label for="plLight">Light source</label><select id="plLight"><option value="continuous">Continuous</option><option value="pulsed">Pulsed</option></select></span><span><label for="plD">Particle image (px)</label><input type="number" id="plD" value="3" min="1" step="any"></span></div>
+      <div id="plGapRow" hidden><label for="plGap">Shortest time between two exposures (µs)</label><input type="number" id="plGap" min="0" step="any" placeholder="unknown"></div>
+      <div id="plOut"></div>
+    </section>
+    <section class="panel" data-panel="quality" hidden>
+      <h2>Image quality check</h2>
+      <p class="note">Particle size, density, brightness and movement of the current frame are compared with the settings of the selected mode.</p>
+      <button type="button" id="qualityRun" class="primary">Check current frame</button>
+      <div id="qualityOut"></div>
     </section>
     <section class="panel" data-panel="roi" hidden>
       <h2>Region of interest</h2>
@@ -296,6 +313,7 @@
 <script src="js/piv-core.js"></script>
 <script src="js/images.js"></script>
 <script src="js/session.js"></script>
+<script src="js/planner.js"></script>
 <script src="js/matfile.js"></script>
 <script src="js/figure.js"></script>
 <script src="js/about.js"></script>

@@ -28,6 +28,9 @@ Image acquisition is left out as requested.
 |---|---|
 | Measurement modes | Selection between dual frame dual pulse, single frame dual pulse and streak velocimetry, each with its own settings |
 | Single frame, dual pulse | Autocorrelation with displacement range and main flow direction, refinement with smaller windows |
+| Experiment planner | Measurement mode, pulse or exposure time, frame rate and area sizes from the camera, view width and flow speed |
+| Image quality check | Brightness, noise, particle size and density, movement and streaks compared with the settings |
+| Built-in examples | One example for each measurement mode |
 | Streak velocimetry | Path length from the brightness moments of each streak, vector map on a grid, export of single streaks |
 
 ## Planned
