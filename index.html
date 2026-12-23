@@ -10,7 +10,7 @@
 </head>
 <body>
 <header>
-  <h1>Browser PIV</h1>
+  <div class="brand"><h1 id="appName">Browser PIV</h1><button type="button" id="devLine" data-open="about" hidden></button></div>
   <nav aria-label="Main menu">
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m0">File</button><ul id="m0" hidden><li><button type="button" id="newSession">New session</button></li><li><button type="button" data-open="images">Load images</button></li><li><button type="button" data-open="settings">Import settings</button></li><li><button type="button" disabled>Load session (planned)</button></li><li><button type="button" data-open="settings">Save current settings</button></li><li><button type="button" disabled>Save session (planned)</button></li><li><button type="button" data-open="export">Still image</button></li><li><button type="button" data-open="export">Text file</button></li><li><button type="button" disabled>MAT file (planned)</button></li><li><button type="button" data-open="export">Tecplot file</button></li><li><button type="button" data-open="export">ParaView VTK</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m1">Image settings</button><ul id="m1" hidden><li><button type="button" disabled>Camera calibration (lens / distortion) (planned)</button></li><li><button type="button" data-open="pre">Image pre-processing / enhancement</button></li><li><button type="button" data-open="roi">Define region of interest</button></li><li><button type="button" data-open="mask">Define masks (exclude regions from analysis)</button></li></ul></div>
@@ -101,7 +101,8 @@
       <h2>Calibration</h2>
       <button type="button" data-tool="scale">Select reference distance</button>
       <div class="two"><span><label for="refPx">Reference distance (px)</label><input type="number" id="refPx" value="" min="0" step="any"></span><span><label for="refMm">Real distance (mm)</label><input type="number" id="refMm" value="" min="0" step="any"></span></div>
-      <label for="dt">Time step (ms)</label><input type="number" id="dt" value="" min="0" step="any">
+      <div class="two"><span><label for="dt" id="dtLabel">Time step</label><input type="number" id="dt" value="" min="0" step="any"></span><span><label for="dtUnit">Unit</label><select id="dtUnit"><option value="ms">ms</option><option value="fps">fps</option></select></span></div>
+      <p class="note" id="dtText"></p>
       <p class="note" id="calText"></p>
       <label for="yAxis">y increases towards the</label><select id="yAxis"><option value="up">top</option><option value="down">bottom</option></select>
       <div class="row"><button type="button" data-tool="origin">Set origin</button><button type="button" id="originClear">Image corner</button></div>
@@ -191,7 +192,9 @@
     </section>
     <section class="panel" data-panel="about" hidden>
       <h2>About</h2>
-      <p>Browser PIV is particle image velocimetry (PIV) software for the web browser. The algorithms and the menu structure are based on <a href="https://github.com/Shrediquette/PIVlab">PIVlab</a> by William Thielicke (MIT License). This project is independent of PIVlab.</p>
+      <p id="aboutText"></p>
+      <dl id="aboutDev"></dl>
+      <h3>Credits</h3><p>The algorithms and the menu structure are based on <a href="https://github.com/Shrediquette/PIVlab">PIVlab</a> by William Thielicke (MIT License). This project is independent of PIVlab.</p>
       <p><a href="https://github.com/norizham/browser-piv">Source code and feature comparison</a></p>
     </section>
     <section class="panel" data-panel="cite" hidden>
@@ -226,6 +229,7 @@
 <script src="vendor/utif.js"></script>
 <script src="js/piv-core.js"></script>
 <script src="js/images.js"></script>
+<script src="js/about.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

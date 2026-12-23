@@ -43,6 +43,8 @@
       fields = { ...fields, passes: String([1, 2, 3, 4].filter(p => +fields['w' + p] > 0).length || 3), step1: String(fields.w1 / 2) };
       for (let p = 2; p <= 4; p++) if (!(+fields['w' + p] > 0)) delete fields['w' + p];
     }
+    // Settings saved before the frame rate option hold the time step in milliseconds
+    if (fields && fields.dt !== undefined && fields.dtUnit === undefined) fields = { ...fields, dtUnit: 'ms' };
     for (const e of saved) {
       const v = fields && fields[e.id];
       if (e.type === 'checkbox') { if (typeof v === 'boolean') e.checked = v; }
@@ -88,10 +90,12 @@
     windows: windowList(), step: num('step1'), roi: S.roi, subpixel: $('subpixel').value, deform: $('deform').value,
     linearCorrelation: $('linearCorrelation').checked, repeatLastPass: $('repeatLastPass').checked, noAutocorrelation: $('noAutocorrelation').checked
   });
+  /* Time between images A and B in seconds, from milliseconds or from the frame rate. */
+  const timeStep = () => { const v = num('dt'); return !(v > 0) ? null : $('dtUnit').value === 'fps' ? 1 / v : v / 1000; };
   function calibration() {
-    const px = num('refPx'), mm = num('refMm'), dt = num('dt');
+    const px = num('refPx'), mm = num('refMm'), dt = timeStep();
     const on = px > 0 && mm > 0 && dt > 0;
-    return { on, scale: on ? mm / 1000 / px : 1, dt: on ? dt / 1000 : 1, yUp: $('yAxis').value === 'up', height: S.size ? S.size.h : 1, origin: S.origin };
+    return { on, scale: on ? mm / 1000 / px : 1, dt: on ? dt : 1, yUp: $('yAxis').value === 'up', height: S.size ? S.size.h : 1, origin: S.origin };
   }
   const unit = k => Q[k][calibration().on ? 1 : 2];
   function validationSettings(pair) {
@@ -322,6 +326,9 @@
     const l = windowList(), c = calibration();
     $('stepText').textContent = 'Vector spacing of the result: ' + (l.length > 1 ? l[l.length - 1] / 2 : num('step1')) + ' px.';
     $('roiText').textContent = S.roi ? 'Region: ' + S.roi[2] + ' x ' + S.roi[3] + ' px at (' + S.roi[0] + ', ' + S.roi[1] + ').' : 'Region inactive. The full image is analyzed.';
+    const fps = $('dtUnit').value === 'fps', step = timeStep();
+    $('dtLabel').textContent = fps ? 'Frame rate' : 'Time step';
+    $('dtText').textContent = step === null ? (fps ? 'Frame rate of the recording. Images A and B are consecutive frames.' : 'Time between images A and B.') : 'Time between images A and B: ' + fmt(step * 1000) + ' ms' + (fps ? ', for consecutive frames.' : ' (' + fmt(1 / step) + ' frames per second).');
     $('calText').textContent = c.on ? 'Scale: ' + fmt(c.scale * 1e6) + ' µm/px. One px/frame equals ' + fmt(c.scale / c.dt) + ' m/s.' : 'Results are in pixels per frame until distance and time step are given.';
     $('rangeText').textContent = 'Color bar range, ' + barTitle();
     $('rangeNote').textContent = num('cMin') !== null && num('cMax') !== null && num('cMin') >= num('cMax') ? 'The maximum must be larger than the minimum.' : num('cMin') === null && num('cMax') === null ? 'Automatic range. Type values to fix it.' : 'Empty fields are set automatically.';
@@ -907,9 +914,9 @@
     const d = shown, w = d.w, h = d.h, ys = Array.from({ length: h }, (_, j) => j), z = v => v === v ? String(+v.toPrecision(7)) : '0';
     if (h > 1 && d.y[1] < d.y[0]) ys.reverse();
     const at = f => ys.flatMap(j => Array.from({ length: w }, (_, i) => f(j * w + i, i, j)));
-    if (kind === 'tec') return ['TITLE = "Browser PIV"', 'VARIABLES = "x" "y" ' + cols.map(k => '"' + k + '"').join(' ') + ' "type"', 'ZONE I=' + w + ', J=' + h + ', F=POINT',
+    if (kind === 'tec') return ['TITLE = "' + ABOUT.name + '"', 'VARIABLES = "x" "y" ' + cols.map(k => '"' + k + '"').join(' ') + ' "type"', 'ZONE I=' + w + ', J=' + h + ', F=POINT',
       ...at((n, i, j) => [z(d.x[i]), z(d.y[j]), ...cols.map(k => z(d[k][n])), d.type[n]].join(' '))].join('\n') + '\n';
-    const o = ['# vtk DataFile Version 3.0', 'Browser PIV', 'ASCII', 'DATASET STRUCTURED_GRID', 'DIMENSIONS ' + w + ' ' + h + ' 1', 'POINTS ' + w * h + ' double',
+    const o = ['# vtk DataFile Version 3.0', ABOUT.name, 'ASCII', 'DATASET STRUCTURED_GRID', 'DIMENSIONS ' + w + ' ' + h + ' 1', 'POINTS ' + w * h + ' double',
       ...at((n, i, j) => z(d.x[i]) + ' ' + z(d.y[j]) + ' 0'), 'POINT_DATA ' + w * h, 'VECTORS velocity double', ...at(n => z(d.u[n]) + ' ' + z(d.v[n]) + ' 0')];
     for (const k of cols.slice(2)) o.push('SCALARS ' + k + ' double 1', 'LOOKUP_TABLE default', ...at(n => z(d[k][n])));
     o.push('SCALARS type int 1', 'LOOKUP_TABLE default', ...at(n => d.type[n]));
@@ -985,6 +992,8 @@
   $('lineClear').onclick = () => { S.line = null; refresh(); };
   $('areaClear').onclick = () => { S.area = null; refresh(); };
   $('clearAll').onclick = resetResults;
+  // A new unit keeps the same time step, so the typed value is converted
+  $('dtUnit').addEventListener('change', () => { const v = num('dt'); if (v > 0) $('dt').value = +(1000 / v).toPrecision(12); });
   $('calClear').onclick = () => { for (const id of ['refPx', 'refMm', 'dt']) $(id).value = ''; S.scaleLine = null; S.valid.clear(); refresh(); };
   $('autoScale').onclick = () => { $('cMin').value = $('cMax').value = ''; refresh(); };
   $('meanU').onclick = () => { $('subU').value = +((num('subU') || 0) + PIV.meanStd(shown.u).mean).toPrecision(5); refresh(); };
@@ -1028,6 +1037,15 @@
   });
   const watch = new ResizeObserver(() => { draw(); charts(); plotDraw(); });
   watch.observe($('stage'));
+
+  document.title = $('appName').textContent = ABOUT.name;
+  $('aboutText').textContent = ABOUT.description;
+  $('devLine').hidden = !ABOUT.developer; $('devLine').textContent = 'Developed by ' + ABOUT.developer;
+  $('aboutDev').replaceChildren(...[['Developer', ABOUT.developer], ['Affiliation', ABOUT.affiliation], ['Contact', ABOUT.contact], ['Source code', ABOUT.source]].filter(l => l[1]).flatMap(([k, v]) => {
+    const href = /^https?:/.test(v) ? v : /^[^\s@]+@[^\s@]+$/.test(v) ? 'mailto:' + v : null, dd = document.createElement('dd');
+    dd.append(href ? Object.assign(document.createElement('a'), { href, textContent: v.replace(/^https?:\/\//, '') }) : v);
+    return [Object.assign(document.createElement('dt'), { textContent: k }), dd];
+  }));
 
   checkPasses(); openPanel('images'); probe([-1e9, -1e9]);
   openExample('karman').catch(fail);

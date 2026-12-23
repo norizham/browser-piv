@@ -11,7 +11,7 @@ Image acquisition is left out as requested.
 | Region | Rectangular region of interest, polygon masks |
 | Enhancement | Local contrast equalization, high-pass, intensity capping, noise reduction, contrast stretch, mean background subtraction |
 | Correlation | Multi-pass Fourier transform correlation with window deformation (one to four passes, any even interrogation area from 8 to 1024 px, free step in the first pass), linear or spline deformation, linear correlation, repeated last pass, autocorrelation suppression, both Gaussian peak fits |
-| Calibration | Known distance, time step, axis direction, origin |
+| Calibration | Known distance, time step in milliseconds or frame rate in frames per second, axis direction, origin |
 | Validation | Velocity limits in a u versus v plot (rectangle, freehand, automatic), normalized median test with selectable neighborhood, standard deviation test, correlation coefficient test, second peak substitution, manual deletion, interpolation over the whole field (PIVlab method) or from neighboring vectors with adjustable size |
 | Derived maps | Velocity magnitude, u, v, vorticity, divergence, shear rate, strain rate, Q criterion, flow direction, correlation coefficient |
 | Data | Spatial smoothing, mean flow subtraction, time average, standard deviation, turbulent kinetic energy |

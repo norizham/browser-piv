@@ -4,6 +4,8 @@ Particle image velocimetry (PIV) software that runs in a web browser. The algori
 [PIVlab](https://github.com/Shrediquette/PIVlab) by William Thielicke. Images are processed on the
 computer of the user and are not uploaded.
 
+Developed by Norizham A Razak. The name, description and developer shown on the page are set in `js/about.js`.
+
 ## Workflow
 
 The menu bar follows PIVlab. Entries marked as planned are not available yet.
@@ -12,7 +14,7 @@ The menu bar follows PIVlab. Entries marked as planned are not available yet.
 2. **Image settings:** enhance the images, define a region of interest and draw masks.
 3. **Analysis:** select one to four passes with decreasing interrogation areas and start the analysis.
 4. **Validation:** reject outliers and interpolate missing vectors.
-5. **Spatial calibration:** mark a known distance and enter the time step. Results are then in SI (International System of Units) units.
+5. **Spatial calibration:** mark a known distance and enter the time step in milliseconds or the frame rate in frames per second. Results are then in SI (International System of Units) units.
 6. **Plot:** select the displayed parameter, time average, streamlines and appearance.
 7. **Extractions** and **Statistics:** read values along a poly-line or inside an area, and view the histogram.
 8. **Synthetic particle image generation:** create test images with a known flow.
