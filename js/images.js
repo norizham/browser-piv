@@ -45,13 +45,14 @@ const Images = (() => {
     return { w, h, data: d };
   }
 
-  /* Turns files into a list of { name, load() }. Pixels are decoded only when needed. */
+  /* Turns files into a list of { name, file(), load() }. Pixels are decoded only when needed. */
   async function fromFiles(files) {
     const list = [...files].sort((a, b) => natural.compare(a.name, b.name)), set = {}, frames = [];
     for (const f of list) {
       if (isTiff(f)) {
         const pages = UTIF.decode(await f.arrayBuffer()).filter(p => p.t256 && p.t257);
         pages.forEach((_, i) => frames.push({
+          file: async () => f,
           name: pages.length > 1 ? f.name + ' [' + (i + 1) + ']' : f.name,
           load: async () => {
             const buf = await f.arrayBuffer(), ifds = UTIF.decode(buf).filter(p => p.t256 && p.t257);
@@ -59,17 +60,18 @@ const Images = (() => {
           }
         }));
       } else if (/^image\//.test(f.type) || /\.(png|jpe?g|bmp|webp)$/i.test(f.name)) {
-        frames.push({ name: f.name, load: () => decodeBitmap(f) });
+        frames.push({ name: f.name, file: async () => f, load: () => decodeBitmap(f) });
       }
     }
     return frames;
   }
 
-  const fromUrls = urls => urls.map(u => ({
-    name: u.split('/').pop(),
-    load: async () => { const r = await fetch(u); if (!r.ok) throw new Error('The example image ' + u + ' could not be loaded.'); return decodeBitmap(await r.blob()); }
-  }));
-  const fromMemory = list => list.map(([name, img]) => ({ name, load: async () => img }));
+  const fromUrls = urls => urls.map(u => {
+    const name = u.split('/').pop();
+    const file = async () => { const r = await fetch(u); if (!r.ok) throw new Error('The example image ' + u + ' could not be loaded.'); return new File([await r.blob()], name, { type: 'image/png' }); };
+    return { name, file, load: async () => decodeBitmap(await file()) };
+  });
+  const fromMemory = list => list.map(([name, image]) => ({ name, image, load: async () => image }));
 
   /* Keeps the most recently used decoded frames in memory. */
   function cached(frames, size = 6) {

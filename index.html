@@ -12,7 +12,7 @@
 <header>
   <div class="brand"><h1 id="appName">Browser PIV</h1><button type="button" id="devLine" data-open="about" hidden></button></div>
   <nav aria-label="Main menu">
-    <div class="menu"><button type="button" aria-expanded="false" aria-controls="m0">File</button><ul id="m0" hidden><li><button type="button" id="newSession">New session</button></li><li><button type="button" data-open="images">Load images</button></li><li><button type="button" data-open="settings">Import settings</button></li><li><button type="button" disabled>Load session (planned)</button></li><li><button type="button" data-open="settings">Save current settings</button></li><li><button type="button" disabled>Save session (planned)</button></li><li><button type="button" data-open="export">Still image</button></li><li><button type="button" data-open="export">Text file</button></li><li><button type="button" disabled>MAT file (planned)</button></li><li><button type="button" data-open="export">Tecplot file</button></li><li><button type="button" data-open="export">ParaView VTK</button></li></ul></div>
+    <div class="menu"><button type="button" aria-expanded="false" aria-controls="m0">File</button><ul id="m0" hidden><li><button type="button" id="newSession">New session</button></li><li><button type="button" data-open="images">Load images</button></li><li><button type="button" data-open="settings">Import settings</button></li><li><button type="button" data-open="session">Load session</button></li><li><button type="button" data-open="settings">Save current settings</button></li><li><button type="button" data-open="session">Save session</button></li><li><button type="button" data-open="export">Still image</button></li><li><button type="button" data-open="export">Text file</button></li><li><button type="button" disabled>MAT file (planned)</button></li><li><button type="button" data-open="export">Tecplot file</button></li><li><button type="button" data-open="export">ParaView VTK</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m1">Image settings</button><ul id="m1" hidden><li><button type="button" disabled>Camera calibration (lens / distortion) (planned)</button></li><li><button type="button" data-open="pre">Image pre-processing / enhancement</button></li><li><button type="button" data-open="roi">Define region of interest</button></li><li><button type="button" data-open="mask">Define masks (exclude regions from analysis)</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m2">Analysis</button><ul id="m2" hidden><li><button type="button" data-open="piv">PIV settings</button></li><li><button type="button" disabled>Stereo PIV settings (planned)</button></li><li><button type="button" data-open="analyze">ANALYZE!</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m3">Validation</button><ul id="m3" hidden><li><button type="button" data-open="valid">Velocity based validation</button></li><li><button type="button" data-open="validImg">Image based validation</button></li></ul></div>
@@ -110,7 +110,7 @@
     </section>
     <section class="panel" data-panel="derive" hidden>
       <h2>Derive parameters</h2>
-      <label for="quantity">Display parameter</label><select id="quantity"></select>
+      <label for="quantity">Display parameter</label><select id="quantity"></select><p class="note" id="uncNote"></p>
       <label class="check"><input type="checkbox" id="useSmooth">Smooth data</label>
       <label for="smooth">Strength</label><input type="number" id="smooth" value="0.2" min="0.01" step="0.1">
       <div class="two"><span><label for="subU">Subtract u</label><input type="number" id="subU" value="0" step="any"></span><span><label for="subV">Subtract v</label><input type="number" id="subV" value="0" step="any"></span></div>
@@ -128,6 +128,9 @@
       <h2>Modify plot appearance</h2>
       <label for="plotType">Plot type</label><select id="plotType"><option value="both">Vectors and contour</option><option value="vectors">Vectors only</option><option value="contour">Contour only</option><option value="image">Image only</option></select><h3>Color bar</h3><label for="barPos">Position</label><select id="barPos"><option value="right">Right</option><option value="left">Left</option><option value="top">Top</option><option value="bottom">Bottom</option><option value="none">Hidden</option></select>
       <fieldset class="limits"><legend id="rangeText">Color bar range</legend><input type="number" id="cMin" step="any" placeholder="min (auto)" aria-label="Color bar minimum"><input type="number" id="cMax" step="any" placeholder="max (auto)" aria-label="Color bar maximum"></fieldset><p class="note" id="rangeNote"></p><button type="button" id="autoScale">Automatic range</button>
+      <h3>Reference vector</h3><label for="refPos">Position</label><select id="refPos"><option value="none">Hidden</option><option value="top left">Top left</option><option value="top right">Top right</option><option value="bottom left">Bottom left</option><option value="bottom right">Bottom right</option></select>
+      <label for="refVal" id="refText">Length</label><input type="number" id="refVal" min="0" step="any" placeholder="automatic">
+      <h3>Text</h3><div class="two"><span><label for="fontSize">Font size (pt)</label><input type="number" id="fontSize" value="10" min="4" max="36"></span><span><label for="fontName">Font</label><select id="fontName"><option value="Arial, Helvetica, sans-serif">Arial</option><option value="'Times New Roman', Times, serif">Times</option></select></span></div>
       <h3>Contour and vectors</h3><label class="check"><input type="checkbox" id="lines">Contour lines</label><label for="levels">Number of contour levels</label><input type="number" id="levels" value="10" min="2" max="50"><label for="colLines">Contour line color</label><input type="color" id="colLines" value="#000000">
       <label for="vScale">Vector scale</label><input type="number" id="vScale" value="1" min="0.1" step="0.25">
       <label for="vWidth">Vector width (px)</label><input type="number" id="vWidth" value="1" min="0.25" max="10" step="0.25"><label for="every">Plot every nth vector (0 = automatic)</label><input type="number" id="every" value="0" min="0" max="20">
@@ -179,11 +182,24 @@
     </section>
     <section class="panel" data-panel="export" hidden>
       <h2>Export</h2>
-      <button type="button" id="savePng">Still image (PNG)</button>
+      <h3>Figure</h3>
+      <div class="two"><span><label for="figWidth">Width (mm)</label><input type="number" id="figWidth" value="190" min="30" max="1000"></span><span><label for="figDpi">Resolution (dpi)</label><select id="figDpi"><option>150</option><option selected>300</option><option>600</option><option>1200</option></select></span></div>
+      <p class="note">Journal columns are often about 90 mm (single) or 190 mm (double) wide.</p>
+      <div class="row"><button type="button" id="savePng">PNG image</button><button type="button" id="saveSvg">SVG vector graphic</button></div>
+      <button type="button" data-open="plot">Font size, reference vector and colors</button>
+      <h3>Data</h3>
       <button type="button" id="saveCsv">Text file, current frame (CSV)</button>
       <button type="button" id="saveAll">Text file, all frames (CSV)</button>
       <button type="button" id="saveTec">Tecplot file, current frame</button>
       <button type="button" id="saveVtk">ParaView VTK file, current frame</button>
+    </section>
+    <section class="panel" data-panel="session" hidden>
+      <h2>Session file</h2>
+      <p class="note">A session keeps the images, settings, masks, calibration and results in one file. The work can be continued later or on another computer.</p>
+      <p class="note" id="sesText"></p>
+      <label class="check"><input type="checkbox" id="sesImages" checked>Include the images</label>
+      <button type="button" id="saveSes" class="primary">Save session</button>
+      <label class="file" for="loadSes">Load session<input id="loadSes" type="file" accept=".bpiv"></label>
     </section>
     <section class="panel" data-panel="settings" hidden>
       <h2>Settings file</h2>
@@ -202,6 +218,8 @@
       <p>Published results should cite the PIVlab papers:</p>
       <p>Thielicke, W. and Sonntag, R. (2021). Particle Image Velocimetry for MATLAB: Accuracy and enhanced algorithms in PIVlab. Journal of Open Research Software, 9(1), 12. <a href="https://doi.org/10.5334/jors.334">doi.org/10.5334/jors.334</a></p>
       <p>Thielicke, W. and Stamhuis, E. J. (2014). PIVlab: Towards user-friendly, affordable and accurate digital particle image velocimetry in MATLAB. Journal of Open Research Software, 2(1), e30. <a href="https://doi.org/10.5334/jors.bl">doi.org/10.5334/jors.bl</a></p>
+      <p>Results with the uncertainty map should also cite the method:</p>
+      <p>Wieneke, B. (2015). PIV uncertainty quantification from correlation statistics. Measurement Science and Technology, 26(7), 074002. <a href="https://doi.org/10.1088/0957-0233/26/7/074002">doi.org/10.1088/0957-0233/26/7/074002</a></p>
     </section>
     <section class="quick"><h2>Main tasks quick access</h2><div>
       <button type="button" data-open="images">Images</button><button type="button" data-open="mask">Masks</button><button type="button" data-open="pre">Pre-proc.</button>
@@ -229,6 +247,8 @@
 <script src="vendor/utif.js"></script>
 <script src="js/piv-core.js"></script>
 <script src="js/images.js"></script>
+<script src="js/session.js"></script>
+<script src="js/figure.js"></script>
 <script src="js/about.js"></script>
 <script src="js/app.js"></script>
 </body>

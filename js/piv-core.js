@@ -575,7 +575,9 @@
     }
     if (o.smooth > 0 && countNaN(u) === 0) { u = smoothn(u, w, h, o.smooth); v = smoothn(v, w, h, o.smooth); }
     for (let i = 0; i < n; i++) if (masked(i)) u[i] = v[i] = NaN;
-    return { w, h, x: r.x, y: r.y, u, v, type, corr: r.corr };
+    // The uncertainty belongs to the measured first peak, so replaced vectors have none
+    const known = a => a && Float32Array.from(a, (q, i) => type[i] === 1 ? q : NaN);
+    return { w, h, x: r.x, y: r.y, u, v, type, corr: r.corr, sigU: known(r.sigU), sigV: known(r.sigV) };
   }
 
   /* ---------- Correlation analysis ---------- */
@@ -610,6 +612,52 @@
   }
 
   /*
+   * Uncertainty of one displacement vector from correlation statistics, after
+   * B. Wieneke (2015), PIV uncertainty quantification from correlation statistics,
+   * Measurement Science and Technology 26, 074002, doi 10.1088/0957-0233/26/7/074002.
+   * a, b: matched windows of n x n pixels. The variance of the correlation differences,
+   * including the covariance of nearby pixels, is passed through the three-point Gaussian fit.
+   * out: standard uncertainty (one standard deviation) of u and v in pixels.
+   */
+  function windowUncertainty(a, b, n, out) {
+    const N = n * n, m = n - 1, M = m * n, d = new Float64Array(M);
+    let sa = 0, sb = 0;
+    for (let i = 0; i < N; i++) { sa += a[i]; sb += b[i]; }
+    sa /= N; sb /= N;
+    for (let i = 0; i < N; i++) { a[i] -= sa; b[i] -= sb; }
+    for (let axis = 0; axis < 2; axis++) {
+      // Lines run along the evaluated direction: m differences per line, n lines
+      const s = axis ? n : 1, t = axis ? 1 : n;
+      let c0 = 0, c1 = 0, mean = 0;
+      for (let j = 0; j < n; j++) for (let i = 0; i < m; i++) {
+        const p = j * t + i * s, q = p + s, f = a[p] * b[q], g = a[q] * b[p];
+        c0 += a[p] * b[p] + a[q] * b[q]; c1 += f + g;
+        mean += d[j * m + i] = f - g;
+      }
+      c0 /= 2; c1 /= 2; mean /= M;
+      let s0 = 0;
+      for (let i = 0; i < M; i++) { d[i] -= mean; s0 += d[i] * d[i]; }
+      // Covariance sums grow outward from zero shift until they fall below 5 % of the variance
+      let sum = s0;
+      const L = Math.min(6, m >> 1), sign = [1, -1];
+      for (const e of sign) for (let y = e > 0 ? 0 : 1; y <= L; y++) {
+        let first = true;
+        for (let x = e > 0 && y === 0 ? 1 : e > 0 ? 0 : 1; x <= L; x++) {
+          let c = 0;
+          const x0 = e > 0 ? 0 : x, x1 = e > 0 ? m - x : m;
+          for (let j = 0; j < n - y; j++) for (let i = x0, p = j * m, q = (j + y) * m + e * x; i < x1; i++) c += d[p + i] * d[q + i];
+          if (c < 0.05 * s0) break;
+          first = false;
+          sum += 2 * c;
+        }
+        if (first && !(e > 0 && y === 0)) break;
+      }
+      const h = Math.sqrt(sum) / 2, up = c1 + h, lo = c1 - h, k = 2 * Math.log(c0) - Math.log(up) - Math.log(lo);
+      out[axis] = lo > 0 && c0 > 0 && k > 0 ? Math.log(up / lo) / 2 / k : NaN;
+    }
+  }
+
+  /*
    * Analyzes one image pair.
    * a, b: { w, h, data } gray images scaled 0..1. mask: Uint8Array (1 = excluded) or null.
    * o: { windows: [64, 32, 16] (even sizes in px), step (of the first pass, default 50 %), roi: [x, y, w, h] or null, subpixel: '3pt' | '2d',
@@ -630,10 +678,27 @@
     };
     const A0 = crop(a), B0 = crop(b), lo = fillMin(A0);
     const pad = c => { const p = new Float64Array(w * h).fill(lo); for (let y = 0; y < H; y++) p.set(c.subarray(y * W, y * W + W), (y + P) * w + P); return p; };
-    const A = pad(A0), B = pad(B0), sampleB = passes > 1 || o.repeatLastPass ? makeSampler(B, w, h, o.deform) : null;
+    const A = pad(A0), B = pad(B0), sampleB = makeSampler(B, w, h, o.deform);
 
-    let xs = null, ys = null, u = null, v = null, corr, type, u2, v2, oldDelta = 1, warning = null;
+    let xs = null, ys = null, u = null, v = null, corr, type, u2, v2, oldDelta = 1, warning = null, sigU, sigV;
     const res = new Float64Array(3);
+    /* Second image, deformed with a displacement field (bilinear between vectors). */
+    const warp = (gx, gy, u, v, step, cw, ch) => {
+      const nx = gx.count, ny = gy.count, C = new Float64Array(cw * ch), half = (cw - (nx - 1) * step) / 2;
+      for (let y = 0; y < ch; y++) {
+        const gyy = (y - half) / step, y0 = Math.floor(gyy), fy = gyy - y0;
+        const r0 = Math.min(Math.max(y0, 0), ny - 1) * nx, r1 = Math.min(Math.max(y0 + 1, 0), ny - 1) * nx;
+        for (let x = 0; x < cw; x++) {
+          const gxx = (x - half) / step, x0 = Math.floor(gxx), fx = gxx - x0;
+          const c0 = Math.min(Math.max(x0, 0), nx - 1), c1 = Math.min(Math.max(x0 + 1, 0), nx - 1);
+          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+          C[y * cw + x] = sampleB(
+            x + gx.first + w00 * u[r0 + c0] + w10 * u[r0 + c1] + w01 * u[r1 + c0] + w11 * u[r1 + c1],
+            y + gy.first + w00 * v[r0 + c0] + w10 * v[r0 + c1] + w01 * v[r1 + c0] + w11 * v[r1 + c1]);
+        }
+      }
+      return C;
+    };
 
     for (let pass = 0, rep = 0; pass < passes;) {
       const last = pass === passes - 1, deformed = pass > 0 || rep > 0;
@@ -664,21 +729,9 @@
       if (!u) { u = new Float64Array(n); v = new Float64Array(n); }
       xs = nxs; ys = nys;
 
-      // Second image, deformed with the predictor (bilinear between vectors)
-      const cw = (nx - 1) * step + ia, ch = (ny - 1) * step + ia, C = new Float64Array(cw * ch);
-      for (let y = 0; y < ch; y++) {
-        const gyy = (y + gy.first - ys[0]) / step, y0 = Math.floor(gyy), fy = gyy - y0;
-        const r0 = Math.min(Math.max(y0, 0), ny - 1) * nx, r1 = Math.min(Math.max(y0 + 1, 0), ny - 1) * nx;
-        for (let x = 0; x < cw; x++) {
-          if (!deformed) { C[y * cw + x] = B[(y + gy.first) * w + x + gx.first]; continue; }
-          const gxx = (x + gx.first - xs[0]) / step, x0 = Math.floor(gxx), fx = gxx - x0;
-          const c0 = Math.min(Math.max(x0, 0), nx - 1), c1 = Math.min(Math.max(x0 + 1, 0), nx - 1);
-          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-          C[y * cw + x] = sampleB(
-            x + gx.first + w00 * u[r0 + c0] + w10 * u[r0 + c1] + w01 * u[r1 + c0] + w11 * u[r1 + c1],
-            y + gy.first + w00 * v[r0 + c0] + w10 * v[r0 + c1] + w01 * v[r1 + c0] + w11 * v[r1 + c1]);
-        }
-      }
+      const cw = (nx - 1) * step + ia, ch = (ny - 1) * step + ia;
+      const C = deformed ? warp(gx, gy, u, v, step, cw, ch) : new Float64Array(cw * ch);
+      if (!deformed) for (let y = 0; y < ch; y++) C.set(B.subarray((y + gy.first) * w + gx.first, (y + gy.first) * w + gx.first + cw), y * cw);
 
       const correlate = makeCorrelator(ia, o.linearCorrelation && last), N2 = ia * ia;
       const wa = new Float64Array(N2), wb = new Float64Array(N2), R = new Float64Array(N2), F = new Float64Array(N2);
@@ -774,12 +827,33 @@
         oldDelta = rep > 0 ? d : 1;
         if (rep === 0 || change > 0.025) { rep++; continue; }
       }
+      if (last) {
+        const e = correlationUncertainty();
+        sigU = e.sigU; sigV = e.sigV;
+      }
       pass++;
+
+      /* Matches the images with the measured field, then evaluates the remaining differences in every window. */
+      function correlationUncertainty() {
+        const f = validate(u, v, nx, ny, { stdThreshold: 8, medianThreshold: 5 }), sigU = new Float32Array(n).fill(NaN), sigV = new Float32Array(n).fill(NaN);
+        if (countNaN(f.u) === n) return { sigU, sigV };
+        const D = warp(gx, gy, inpaint(f.u, nx, ny), inpaint(f.v, nx, ny), step, cw, ch), wa = new Float64Array(ia * ia), wb = new Float64Array(ia * ia), out = new Float64Array(2);
+        for (let k = 0; k < n; k++) {
+          if (!type[k] || u[k] !== u[k]) continue;
+          const X = k % nx * step, Y = ((k / nx) | 0) * step;
+          for (let y = 0; y < ia; y++) for (let x = 0; x < ia; x++) {
+            wa[y * ia + x] = A[(Y + y + gy.first) * w + X + x + gx.first]; wb[y * ia + x] = D[(Y + y) * cw + X + x];
+          }
+          windowUncertainty(wa, wb, ia, out);
+          sigU[k] = out[0]; sigV[k] = out[1];
+        }
+        return { sigU, sigV };
+      }
     }
     return {
       w: xs.length, h: ys.length, window: ia, step,
       x: xs.map(q => q - P + rx), y: ys.map(q => q - P + ry), // zero-based pixel coordinates
-      u, v, u2, v2, corr, type, firstPassRejected: warning
+      u, v, u2, v2, corr, sigU, sigV, type, firstPassRejected: warning
     };
   }
 
@@ -905,6 +979,10 @@
       r.shear[i] = Math.sqrt(2 * (ux * ux + vy * vy) + (uy + vx) * (uy + vx));
       r.q[i] = 0.5 * (0.5 * (vx - uy) * (vx - uy) - ux * ux - vy * vy - 0.5 * (uy + vx) * (uy + vx));
     }
+    if (f.sigU) {
+      r.uncU = Float64Array.from(f.sigU, q => q * k); r.uncV = Float64Array.from(f.sigV, q => q * k);
+      r.unc = r.uncU.map((q, i) => Math.hypot(q, r.uncV[i]));
+    }
     return r;
   }
 
@@ -919,7 +997,8 @@
       for (const g of fields) if (g.u[i] === g.u[i]) { a += (g.u[i] - u[i]) ** 2; b += (g.v[i] - v[i]) ** 2; }
       varU[i] = a / (m[i] - 1); varV[i] = b / (m[i] - 1);
     }
-    return { w: f.w, h: f.h, x: f.x, y: f.y, u, v, varU, varV, corr: c, type: Uint8Array.from(m, q => q ? 1 : 0) };
+    return { w: f.w, h: f.h, x: f.x, y: f.y, u, v, varU, varV, corr: c, type: Uint8Array.from(m, q => q ? 1 : 0),
+      sigU: varU.map((q, i) => Math.sqrt(q / m[i])), sigV: varV.map((q, i) => Math.sqrt(q / m[i])) }; // standard uncertainty of the mean
   }
 
   /* ---------- Synthetic image pair with a known flow ---------- */

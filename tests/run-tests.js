@@ -121,4 +121,14 @@ for (const [name, [flow, limit]] of Object.entries(flows)) {
   check('vectors with a wrong mask state', bad, 0);
   check('region offset error (px)', Math.max(0, 40 - r.x[0], r.x[r.w - 1] - 220), 0);
 }
+
+/* 5. Uncertainty: comparison with the true error of noisy synthetic images */
+for (const noise of [0.1, 0.2]) {
+  const flow = () => [3.3, -1.7], s = PIV.synthetic({ w: 384, h: 384, flow, seed: 5, noise });
+  const f = PIV.validateField(PIV.analyze(s.a, s.b, null, { windows: [64, 32], subpixel: '3pt', deform: 'spline' }), { medianThreshold: 3, stdThreshold: 7, interpolate: true });
+  let e = 0, u = 0, n = 0, inside = 0;
+  for (let i = 0; i < f.u.length; i++) if (f.type[i] === 1) { const d = f.u[i] - 3.3; e += d * d; u += f.sigU[i] ** 2; n++; if (Math.abs(d) < 2 * f.sigU[i]) inside++; }
+  check('uncertainty at noise ' + noise + ', relative deviation from the true error', Math.abs(Math.sqrt(u / e) - 1), 0.25);
+  check('errors outside two standard uncertainties (%)', 100 - 100 * inside / n, 8);
+}
 process.exitCode = failed ? 1 : 0;

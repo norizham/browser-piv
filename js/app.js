@@ -17,6 +17,9 @@
     q: ['Q criterion', '1/s²', '1/frame²', true],
     angle: ['Flow direction', '°', '°', true],
     corr: ['Correlation coefficient', '', '', false],
+    unc: ['Velocity uncertainty', 'm/s', 'px/frame', false],
+    uncU: ['Uncertainty of u', 'm/s', 'px/frame', false],
+    uncV: ['Uncertainty of v', 'm/s', 'px/frame', false],
     stdU: ['Standard deviation of u', 'm/s', 'px/frame', false],
     stdV: ['Standard deviation of v', 'm/s', 'px/frame', false],
     tke: ['Turbulent kinetic energy', 'm²/s²', 'px²/frame²', false]
@@ -52,7 +55,7 @@
     }
   }
   // Calibration belongs to one experiment, so it is not carried over to the next visit
-  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'subU', 'subV', 'streams']);
+  const perExperiment = new Set(['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'subU', 'subV', 'streams', 'refVal']);
   const remember = () => {
     try { const f = readSettings().fields; for (const k of perExperiment) delete f[k]; localStorage.setItem(KEY, JSON.stringify(f)); } catch { /* storage unavailable */ }
   };
@@ -125,8 +128,8 @@
     stop();
     const get = Images.cached(frames), first = await get(0);
     S.epoch++;
-    S.frames = frames; S.get = get; S.size = { w: first.w, h: first.h };
-    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; }
+    S.frames = frames; S.get = get; S.noImages = frames.some(f => f.missing); S.size = { w: first.w, h: first.h };
+    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; }
     S.view.fit = true;
     resetResults();
     say('');
@@ -187,7 +190,7 @@
   function setBusy() {
     const b = !!S.busy, n = pairCount();
     $('runOne').hidden = $('runAll').hidden = b; $('stop').hidden = !b;
-    $('runOne').disabled = $('runAll').disabled = !n;
+    $('runOne').disabled = $('runAll').disabled = !n || S.noImages;
     const f = b ? S.busy.fraction() : 0;
     $('bar').firstElementChild.style.width = 100 * f + '%';
     $('bar').setAttribute('aria-valuenow', Math.round(100 * f));
@@ -317,7 +320,10 @@
     const done = S.raw.filter(Boolean).length;
     $('doneText').textContent = done + ' of ' + n + ' frames analyzed.'; $('clearAll').disabled = !done;
     $('meanText').textContent = $('mean').disabled ? 'At least two analyzed frames are needed.' : 'Frames in the average: ' + donePairs().length + '.';
-    $('imsize').textContent = S.size ? 'Image size: ' + S.size.w + ' x ' + S.size.h + ' px, ' + S.frames.length + ' images.' : '';
+    $('imsize').textContent = S.size ? 'Image size: ' + S.size.w + ' x ' + S.size.h + ' px, ' + S.frames.length + ' images.' + (S.noImages ? ' This session was saved without images. Load the images again to repeat the analysis.' : '') : '';
+    $('uncNote').textContent = !/^unc/.test($('quantity').value) ? '' : $('mean').checked
+      ? 'Standard uncertainty of the time average: the standard deviation divided by the square root of the number of frames.'
+      : 'Standard uncertainty (one standard deviation) from the correlation statistics of the matched images, after Wieneke (2015). Two or more passes are recommended. Replaced vectors have no value.';
     $('subText').textContent = 'The subtracted flow is given in ' + unit('u') + '.';
     if ($('list').options.length !== S.frames.length || $('list').dataset.epoch !== String(S.frames.length && S.frames[0].name)) {
       $('list').replaceChildren(...S.frames.map((f, i) => new Option(f.name, i))); $('list').dataset.epoch = S.frames.length ? S.frames[0].name : '';
@@ -342,8 +348,10 @@
     $('histDraw').disabled = $('scatDraw').disabled = !shown;
     $('maskUndo').disabled = $('maskClear').disabled = !S.masks.length; $('areaClear').disabled = !S.area; $('lineClear').disabled = !S.line; $('roiClear').disabled = !S.roi; $('originClear').disabled = !S.origin;
     $('deleteUndo').disabled = !(S.deleted.get(S.pair) || []).length;
-    for (const id of ['saveCsv', 'savePng', 'saveTec', 'saveVtk', 'meanU', 'meanV']) $(id).disabled = !shown;
-    $('saveAll').disabled = !S.raw.some(Boolean);
+    for (const id of ['saveCsv', 'savePng', 'saveSvg', 'saveTec', 'saveVtk', 'meanU', 'meanV']) $(id).disabled = !shown;
+    $('saveAll').disabled = !S.raw.some(Boolean); $('saveSes').disabled = !n; $('sesImages').disabled = S.noImages;
+    $('sesText').textContent = done + ' of ' + n + ' frames are analyzed.';
+    $('refVal').disabled = $('refPos').value === 'none'; $('refText').textContent = 'Length (' + unit('u') + '), empty = automatic';
     $('saveProfile').disabled = !(shown && S.line);
     setBusy();
   }
@@ -396,6 +404,37 @@
     return hi > lo ? [lo, hi] : [lo, lo + 1];
   }
 
+  /* Distance between drawn vectors, line width, and length of a displacement of one pixel. */
+  function vectorScale(t, px) {
+    const step = shown.w > 1 ? shown.px[1] - shown.px[0] : 16, every = num('every') || Math.max(1, Math.ceil(13 * px / (step * t.s)));
+    const ref = PIV.percentile(Float64Array.from(shown.pu, (u, i) => Math.hypot(u, shown.pv[i])), 0.95) || 1;
+    return { every, ref, wide: Math.min(10, Math.max(0.25, num('vWidth') ?? 1)) * 1.1 * px, len: every * step * t.s / ref * 0.95 * (num('vScale') || 1) };
+  }
+  function arrow(c, x, y, u, v, wide, px) {
+    const L = Math.hypot(u, v), a = Math.atan2(v, u), hd = Math.min(L * 0.45, 4 * px + 2 * wide);
+    c.moveTo(x, y); c.lineTo(x + u, y + v);
+    if (L > 2 * px) for (const e of [2.6, -2.6]) { c.moveTo(x + u, y + v); c.lineTo(x + u + hd * Math.cos(a + e), y + v + hd * Math.sin(a + e)); }
+  }
+  /* Size of the figure text relative to 13 px, from the font size in points (96 px per 25.4 mm). */
+  const textUnit = px => px * Math.min(36, Math.max(4, num('fontSize') ?? 10)) * 96 / 72 / 13;
+  const textFont = z => 13 * z + 'px ' + $('fontName').value;
+  /* Reference vector in a corner of the box [x0, y0, x1, y1]. */
+  function refVector(c, t, px, box) {
+    const pos = $('refPos').value;
+    if (pos === 'none' || !shown || !/both|vectors/.test($('plotType').value)) return;
+    const { ref, wide, len } = vectorScale(t, px), k = velocityScale()[0], p = Math.pow(10, Math.floor(Math.log10(ref * k))), typed = num('refVal');
+    const val = typed > 0 ? typed : [5, 2, 1].find(q => q * p <= ref * k * 1.001) * p, L = val / k * len, z = textUnit(px), m = 8 * z;
+    c.save();
+    c.font = textFont(z); c.textBaseline = 'middle'; c.textAlign = 'left';
+    const label = fmt(val) + ' ' + unit('u'), w = L + c.measureText(label).width + 3 * m, h = 28 * z;
+    const x = /left/.test(pos) ? box[0] + m : box[2] - m - w, y = /top/.test(pos) ? box[1] + m : box[3] - m - h;
+    c.fillStyle = '#ffffffe6'; c.fillRect(x, y, w, h);
+    c.beginPath(); arrow(c, x + m, y + h / 2, L, 0, wide, px);
+    c.strokeStyle = c.fillStyle = '#000'; c.lineWidth = wide; c.stroke();
+    c.fillText(label, x + L + 2 * m, y + h / 2);
+    c.restore();
+  }
+
   /* Draws the scene. t: { s, x, y } maps image pixels to device-independent canvas pixels. */
   function scene(c, t, px) {
     const X = x => x * t.s + t.x, Y = y => y * t.s + t.y, { w, h } = S.size, k = mapOn() ? $('quantity').value : '';
@@ -441,19 +480,13 @@
       c.strokeStyle = $('colLines').value; c.lineWidth = px; c.stroke();
     }
     if (shown && /both|vectors/.test($('plotType').value)) {
-      const step = shown.w > 1 ? shown.px[1] - shown.px[0] : 16;
-      const every = num('every') || Math.max(1, Math.ceil(13 * px / (step * t.s)));
-      const ref = PIV.percentile(Float64Array.from(shown.pu, (u, i) => Math.hypot(u, shown.pv[i])), 0.95) || 1;
-      const wide = Math.min(10, Math.max(0.25, num('vWidth') ?? 1)) * 1.1 * px;
-      const len = every * step * t.s / ref * 0.95 * (num('vScale') || 1);
+      const { every, wide, len } = vectorScale(t, px);
       for (const [types, color] of [[[1, 3], $('colValid').value], [[2], $('colInter').value]]) {
         c.beginPath();
         for (let y = every >> 1; y < shown.h; y += every) for (let x = every >> 1; x < shown.w; x += every) {
           const i = y * shown.w + x, u = shown.pu[i] * len, v = shown.pv[i] * len;
           if (u !== u || !types.includes(shown.type[i])) continue;
-          const x0 = X(shown.px[x] + 0.5), y0 = Y(shown.py[y] + 0.5), L = Math.hypot(u, v), a = Math.atan2(v, u), hd = Math.min(L * 0.45, 4 * px + 2 * wide);
-          c.moveTo(x0, y0); c.lineTo(x0 + u, y0 + v);
-          if (L > 2 * px) for (const e of [2.6, -2.6]) { c.moveTo(x0 + u, y0 + v); c.lineTo(x0 + u + hd * Math.cos(a + e), y0 + v + hd * Math.sin(a + e)); }
+          arrow(c, X(shown.px[x] + 0.5), Y(shown.py[y] + 0.5), u, v, wide, px);
         }
         c.strokeStyle = color; c.lineWidth = wide; c.lineCap = c.lineJoin = 'round'; c.stroke(); c.lineCap = 'butt'; c.lineJoin = 'miter';
       }
@@ -508,13 +541,15 @@
   function barInset(px) {
     const p = $('barPos').value;
     if (!shown || !mapOn() || p === 'none') return [0, 0, 0, 0];
+    px = textUnit(px);
     return ['left', 'right', 'top', 'bottom'].map(q => q !== p ? 0 : (q === 'left' || q === 'right' ? 112 : 68) * px);
   }
   /* Draws the color bar into the strip (x, y, w, h) next to the image. */
   function colorbar(c, x, y, w, h, px, ink) {
     const k = $('quantity').value, [lo, hi] = range(k), m = mapOf(k), flat = /top|bottom/.test($('barPos').value);
+    px = textUnit(px);
     const pad = (flat ? 40 : 24) * px, len = (flat ? w : h) - 2 * pad, n = 4;
-    c.font = 13 * px + 'px Inter, system-ui, sans-serif'; c.textBaseline = 'middle';
+    c.font = textFont(px); c.textBaseline = 'middle';
     for (let i = 0; i < 256; i++) {
       c.fillStyle = 'rgb(' + m[i] + ')';
       if (flat) c.fillRect(x + pad + len * i / 256, y + 8 * px, len / 256 + (i < 255 ? 1 : 0), 16 * px);
@@ -528,6 +563,7 @@
       if (flat) c.fillText(t, x + pad + len * i / n, y + 36 * px); else c.fillText(t, x + 50 * px, y + pad + len * (1 - i / n));
     }
     c.textAlign = 'center';
+    c.font = textFont(px * Math.min(1, (flat ? w : h) / c.measureText(barTitle()).width)); // long titles shrink to the bar
     if (flat) c.fillText(barTitle(), x + w / 2, y + 56 * px);
     else { c.save(); c.translate(x + 14 * px, y + h / 2); c.rotate(-Math.PI / 2); c.fillText(barTitle(), 0, 0); c.restore(); }
   }
@@ -543,8 +579,10 @@
     const [bl, br, bt, bb] = barInset(1), v = S.view, iw = r.width - bl - br, ih = r.height - bt - bb;
     $('msg').style.bottom = bb + 10 + 'px'; $('hint').style.top = bt + 10 + 'px';
     if (v.fit) { v.s = Math.min(iw / S.size.w, ih / S.size.h); v.x = bl + (iw - S.size.w * v.s) / 2; v.y = bt + (ih - S.size.h * v.s) / 2; }
+    if ($('refPos').value === 'bottom left') $('msg').style.bottom = bb + 10 + 44 * textUnit(1) + 'px';
     g.save(); g.beginPath(); g.rect(bl, bt, iw, ih); g.clip();
     const { X, Y, path } = scene(g, v, 1);
+    refVector(g, v, 1, [Math.max(bl, X(0)), Math.max(bt, Y(0)), Math.min(bl + iw, X(S.size.w)), Math.min(bt + ih, Y(S.size.h))]);
     if (S.roi) { g.strokeStyle = '#4db8ff'; g.lineWidth = 2; g.strokeRect(X(S.roi[0]), Y(S.roi[1]), S.roi[2] * v.s, S.roi[3] * v.s); }
     if (S.distance) { path(S.distance); g.strokeStyle = '#ff7ad9'; g.lineWidth = 2; g.stroke(); }
     if (S.scaleLine) { path(S.scaleLine); g.strokeStyle = '#4db8ff'; g.lineWidth = 2; g.stroke(); }
@@ -753,6 +791,7 @@
       ['Mean u', fmt(U.mean) + ' ± ' + fmt(U.std) + ' ' + un], ['Mean v', fmt(V.mean) + ' ± ' + fmt(V.std) + ' ' + un],
       ['Max u', ext(shown.u, Math.max, -Infinity)], ['Min u', ext(shown.u, Math.min, Infinity)], ['Max v', ext(shown.v, Math.max, -Infinity)], ['Min v', ext(shown.v, Math.min, Infinity)],
       ['Mean magnitude', fmt(M.mean) + ' ± ' + fmt(M.std) + ' ' + un], ['Max magnitude', ext(shown.speed, Math.max, -Infinity)],
+      ...(shown.unc ? [['Mean uncertainty u', fmt(PIV.meanStd(shown.uncU).mean) + ' ' + un], ['Mean uncertainty v', fmt(PIV.meanStd(shown.uncV).mean) + ' ' + un]] : []),
       ['Vectors', n.toLocaleString('en-US') + ' (' + shown.w + ' x ' + shown.h + ')'],
       ...($('mean').checked ? [] : [['Valid', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %']])]);
   }
@@ -902,7 +941,7 @@
   const exporting = fn => async () => { try { await fn(); } catch (e) { fail(e.message ? e : new Error('The file was not saved.')); } };
   const csv = rows => new Blob([rows.map(r => r.join(',')).join('\n') + '\n'], { type: 'text/csv' });
   const n7 = v => v === v ? String(+v.toPrecision(7)) : 'NaN';
-  const cols = ['u', 'v', 'speed', 'vorticity', 'divergence', 'shear', 'strain', 'q', 'corr'];
+  const cols = ['u', 'v', 'speed', 'vorticity', 'divergence', 'shear', 'strain', 'q', 'corr', 'uncU', 'uncV'];
   const head = () => { const cal = calibration().on; return ['x [' + (cal ? 'm' : 'px') + ']', 'y [' + (cal ? 'm' : 'px') + ']', ...cols.map(k => k + (unit(k) ? ' [' + unit(k).replace('²', '^2') + ']' : '')), 'type']; };
   function rows(d, first) {
     const o = [];
@@ -911,14 +950,15 @@
   }
   /* Plain text formats of Tecplot and ParaView (legacy VTK). Rows are written with ascending y. */
   function gridFile(kind) {
-    const d = shown, w = d.w, h = d.h, ys = Array.from({ length: h }, (_, j) => j), z = v => v === v ? String(+v.toPrecision(7)) : '0';
+    const d = shown, w = d.w, h = d.h, ys = Array.from({ length: h }, (_, j) => j), z = (v, none = '0') => v === v ? String(+v.toPrecision(7)) : none;
+    const val = (k, n) => z(d[k][n], /^unc/.test(k) ? '-1' : '0'); // replaced vectors have no uncertainty
     if (h > 1 && d.y[1] < d.y[0]) ys.reverse();
     const at = f => ys.flatMap(j => Array.from({ length: w }, (_, i) => f(j * w + i, i, j)));
     if (kind === 'tec') return ['TITLE = "' + ABOUT.name + '"', 'VARIABLES = "x" "y" ' + cols.map(k => '"' + k + '"').join(' ') + ' "type"', 'ZONE I=' + w + ', J=' + h + ', F=POINT',
-      ...at((n, i, j) => [z(d.x[i]), z(d.y[j]), ...cols.map(k => z(d[k][n])), d.type[n]].join(' '))].join('\n') + '\n';
+      ...at((n, i, j) => [z(d.x[i]), z(d.y[j]), ...cols.map(k => val(k, n)), d.type[n]].join(' '))].join('\n') + '\n';
     const o = ['# vtk DataFile Version 3.0', ABOUT.name, 'ASCII', 'DATASET STRUCTURED_GRID', 'DIMENSIONS ' + w + ' ' + h + ' 1', 'POINTS ' + w * h + ' double',
       ...at((n, i, j) => z(d.x[i]) + ' ' + z(d.y[j]) + ' 0'), 'POINT_DATA ' + w * h, 'VECTORS velocity double', ...at(n => z(d.u[n]) + ' ' + z(d.v[n]) + ' 0')];
-    for (const k of cols.slice(2)) o.push('SCALARS ' + k + ' double 1', 'LOOKUP_TABLE default', ...at(n => z(d[k][n])));
+    for (const k of cols.slice(2)) o.push('SCALARS ' + k + ' double 1', 'LOOKUP_TABLE default', ...at(n => val(k, n)));
     o.push('SCALARS type int 1', 'LOOKUP_TABLE default', ...at(n => d.type[n]));
     return o.join('\n') + '\n';
   }
@@ -935,35 +975,84 @@
     const L = calibration().on ? 'm' : 'px';
     return save(stem() + '_profile.csv', csv([['distance [' + L + ']', ...head().slice(2, -1)], ...profile().map(e => [n7(e.s), ...cols.map(k => n7(e.at(k)))])]));
   });
-  $('savePng').onclick = exporting(async () => {
-    const z = Math.max(1, 1600 / S.size.w), px = Math.max(1, S.size.w * z / 900), pad = 16 * px, [bl, br, bt, bb] = barInset(px), iw = S.size.w * z, ih = S.size.h * z;
-    const c = Object.assign(document.createElement('canvas'), { width: Math.round(iw + 2 * pad + bl + br), height: Math.round(ih + 2 * pad + bt + bb) }), q = c.getContext('2d'), x = pad + bl, y = pad + bt;
-    q.fillStyle = '#fff'; q.fillRect(0, 0, c.width, c.height);
+  /* Draws the figure with its color bar. px: drawing units per 1/96 inch, W: width. open(w, h) returns the context. */
+  function figure(W, px, open) {
+    const pad = 8 * px, [bl, br, bt, bb] = barInset(px), iw = W - 2 * pad - bl - br, z = iw / S.size.w, ih = S.size.h * z, x = pad + bl, y = pad + bt;
+    if (iw < W / 4) throw new Error('The figure is too narrow for this font size.');
+    const H = ih + 2 * pad + bt + bb, q = open(W, H), t = { s: z, x, y };
+    q.fillStyle = '#ffffff'; q.fillRect(0, 0, W, H);
     q.save(); q.beginPath(); q.rect(x, y, iw, ih); q.clip();
-    scene(q, { s: z, x, y }, px);
+    scene(q, t, px); refVector(q, t, px, [x, y, x + iw, y + ih]);
     q.restore();
-    if (bl + br) colorbar(q, br ? x + iw : pad / 2, y, bl + br, ih, px, '#000');
-    if (bt + bb) colorbar(q, x, bb ? y + ih : pad / 2, iw, bt + bb, px, '#000');
-    await save(stem() + '.png', await new Promise(r => c.toBlob(r, 'image/png')));
+    if (bl + br) colorbar(q, br ? x + iw : pad, y, bl + br, ih, px, '#000');
+    if (bt + bb) colorbar(q, x, bb ? y + ih : pad, iw, bt + bb, px, '#000');
+    return q;
+  }
+  const figureSize = () => [Math.min(1000, Math.max(30, num('figWidth') ?? 190)), Math.min(1200, Math.max(72, num('figDpi') ?? 300))];
+  $('savePng').onclick = exporting(async () => {
+    const [mm, dpi] = figureSize();
+    const q = figure(Math.round(mm / 25.4 * dpi), dpi / 96, (w, h) => {
+      const c = Object.assign(document.createElement('canvas'), { width: w, height: Math.round(h) }), g2 = c.getContext('2d');
+      if (!g2 || Math.max(w, h) > 16384) throw new Error(Figure.tooLarge);
+      return g2;
+    });
+    await save(stem() + '.png', await Figure.png(q.canvas, dpi));
+  });
+  $('saveSvg').onclick = exporting(() => {
+    const [mm, dpi] = figureSize();
+    return save(stem() + '.svg', figure(mm / 25.4 * 96, 1, (w, h) => new Figure.SvgContext(w, h, dpi / 96)).blob(mm));
   });
   $('saveSet').onclick = exporting(() => save('piv_settings.json', new Blob([JSON.stringify(readSettings(), null, 2)], { type: 'application/json' })));
+  const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite), pointList = (P, n) => Array.isArray(P) && P.length >= n && P.every(point) ? P : null;
+  function applySettings(o) {
+    if (!o || !o.fields || typeof o.fields !== 'object') throw new Error('This file does not contain settings of this program.');
+    applyFields(o.fields); checkPasses();
+    const r = o.roi;
+    S.roi = Array.isArray(r) && r.length === 4 && r.every(q => Number.isInteger(q) && q >= 0) && S.size && r[0] + r[2] <= S.size.w && r[1] + r[3] <= S.size.h ? r : null;
+    S.masks = Array.isArray(o.masks) ? o.masks.filter(m => pointList(m, 3)) : [];
+    S.origin = point(o.origin) ? o.origin : null;
+    const L = o.limits || {}, q = L.rectangle;
+    S.rect = Array.isArray(q) && q.length === 4 && q.every(z => z === null || Number.isFinite(z)) ? q : null;
+    S.region = pointList(L.region, 3);
+    remember();
+  }
   $('loadSet').onchange = async e => {
     try {
-      const o = JSON.parse(await e.target.files[0].text());
-      if (!o || typeof o.fields !== 'object') throw new Error('This file does not contain settings of this program.');
-      const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
-      applyFields(o.fields); checkPasses();
-      const r = o.roi;
-      S.roi = Array.isArray(r) && r.length === 4 && r.every(q => Number.isInteger(q) && q >= 0) && S.size && r[0] + r[2] <= S.size.w && r[1] + r[3] <= S.size.h ? r : null;
-      S.masks = Array.isArray(o.masks) ? o.masks.filter(m => Array.isArray(m) && m.length > 2 && m.every(point)) : [];
-      S.origin = point(o.origin) ? o.origin : null;
-      const L = o.limits || {}, q = L.rectangle, P = L.region;
-      S.rect = Array.isArray(q) && q.length === 4 && q.every(z => z === null || Number.isFinite(z)) ? q : null;
-      S.region = Array.isArray(P) && P.length > 2 && P.every(point) ? P : null;
-      remember(); resetResults(); say('Settings loaded. Select Analyze to apply them.');
+      applySettings(JSON.parse(await e.target.files[0].text()));
+      resetResults(); say('Settings loaded. Select Analyze to apply them.');
     } catch (err) { fail(err instanceof SyntaxError ? new Error('This file does not contain settings of this program.') : err); }
     e.target.value = '';
   };
+
+  /* ---------- Sessions ---------- */
+
+  $('saveSes').onclick = exporting(async () => {
+    if (S.busy) throw new Error('The analysis is still running. Save the session when it has finished.');
+    say('Saving the session.');
+    const meta = {
+      software: ABOUT.name, version: 1, settings: readSettings(), size: S.size, frames: S.frames.map(f => f.name), pair: S.pair, side: side(), mean: $('mean').checked,
+      deleted: [...S.deleted], line: S.line, area: S.area, distance: S.distance, scaleLine: S.scaleLine
+    };
+    await save('piv_session.bpiv', await Session.pack(meta, S.raw, $('sesImages').checked && !S.noImages ? S.frames : null));
+    say('Session saved.');
+  });
+  async function loadSession(file) {
+    try {
+      say('Loading the session.');
+      const { header: o, raw, frames } = await Session.unpack(file);
+      await openFrames(frames);
+      $('example').value = '';
+      applySettings(o.settings);
+      S.raw = raw;
+      S.deleted = new Map((Array.isArray(o.deleted) ? o.deleted : []).filter(e => Array.isArray(e) && Array.isArray(e[1]) && e[1].every(Number.isInteger)));
+      S.line = pointList(o.line, 2); S.area = pointList(o.area, 3); S.distance = pointList(o.distance, 2); S.scaleLine = pointList(o.scaleLine, 2);
+      S.pair = Math.min(Math.max(0, pairCount() - 1), Math.max(0, o.pair | 0));
+      $('toggle').setAttribute('aria-pressed', String(!!o.side)); $('mean').checked = !!o.mean;
+      refresh();
+      say('Session loaded: ' + raw.filter(Boolean).length + ' of ' + pairCount() + ' frames analyzed.');
+    } catch (e) { fail(e); }
+  }
+  $('loadSes').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadSession(f); };
 
   /* ---------- Events ---------- */
 
@@ -972,7 +1061,7 @@
   $('runOne').onclick = () => run([S.pair]);
   $('stop').onclick = () => { stop(); say('Analysis stopped.'); refresh(); };
   $('side').onsubmit = e => e.preventDefault();
-  const open = (files) => Images.fromFiles(files).then(openFrames).then(() => { $('example').value = ''; say(S.frames.length + ' images opened, ' + pairCount() + ' pairs.' + (S.frames.length % 2 && $('sequence').value === 'pairs' ? ' The last image has no partner and is ignored.' : '')); }).catch(fail);
+  const open = files => files.length === 1 && /\.bpiv$/i.test(files[0].name) ? loadSession(files[0]) : Images.fromFiles(files).then(openFrames).then(() => { $('example').value = ''; say(S.frames.length + ' images opened, ' + pairCount() + ' pairs.' + (S.frames.length % 2 && $('sequence').value === 'pairs' ? ' The last image has no partner and is ignored.' : '')); }).catch(fail);
   $('files').onchange = e => { const f = [...e.target.files]; e.target.value = ''; if (f.length) open(f); };
   $('stage').addEventListener('dragover', e => e.preventDefault());
   $('stage').addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) open([...e.dataTransfer.files]); });
@@ -1001,7 +1090,7 @@
   $('toggle').onclick = () => { $('toggle').setAttribute('aria-pressed', !side()); refresh(); };
   $('list').onchange = e => { const i = +e.target.value, s = $('sequence').value === 'series'; S.pair = Math.min(pairCount() - 1, s ? i : i >> 1); $('toggle').setAttribute('aria-pressed', String(s ? i > S.pair : i % 2 === 1)); refresh(); };
   $('synMake').onclick = () => { $('sequence').value = 'pairs'; openFrames(examples.synthetic()).then(() => say('Synthetic images created. Select Analyze to process them.')).catch(fail); };
-  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
+  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.noImages = false; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
 
   /* ---------- Menu bar and panels ---------- */
 
@@ -1024,7 +1113,7 @@
   addEventListener('keydown', e => { if (e.key === 'Escape') { closeMenus(); if (W.kind && !W.draft) plotClose(); } });
 
   const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'passes', 'w1', 'w2', 'w3', 'w4', 'step1', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
-  const displayIds = new Set(['quantity', 'plotType', 'lines', 'levels', 'colLines', 'barPos', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV', 'histSel', 'bins']);
+  const displayIds = new Set(['quantity', 'plotType', 'refPos', 'refVal', 'fontSize', 'fontName', 'figWidth', 'figDpi', 'sesImages', 'lines', 'levels', 'colLines', 'barPos', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV', 'histSel', 'bins']);
   $('side').addEventListener('change', e => {
     const id = e.target.id;
     if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;

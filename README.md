@@ -10,7 +10,7 @@ Developed by Norizham A Razak, School of Aerospace Engineering, Universiti Sains
 
 The menu bar follows PIVlab. Entries marked as planned are not available yet.
 
-1. **File:** load TIFF, PNG, JPEG or BMP images, export results, save and import settings.
+1. **File:** load TIFF, PNG, JPEG or BMP images, export results and journal figures, save and load sessions.
 2. **Image settings:** enhance the images, define a region of interest and draw masks.
 3. **Analysis:** select one to four passes with decreasing interrogation areas and start the analysis.
 4. **Validation:** reject outliers and interpolate missing vectors.
@@ -51,6 +51,8 @@ npx http-server
 | `js/piv-core.js` | Analysis engine, also usable in Node.js |
 | `js/piv-worker.js` | Background thread for the analysis |
 | `js/images.js` | Image decoding |
+| `js/session.js` | Session files |
+| `js/figure.js` | SVG and PNG figures |
 | `js/app.js` | User interface |
 | `docs/pivlab-features.md` | Feature comparison with PIVlab |
 
