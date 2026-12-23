@@ -28,13 +28,13 @@
   $('quantity').value = 'speed';
   const S = {
     frames: [], get: null, size: null, pair: 0, raw: [], valid: new Map(), deleted: new Map(),
-    masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null, rect: null, region: null,
+    ensemble: null, frameMasks: new Map(), autoMasks: new Map(), masks: [], roi: null, origin: null, line: null, scaleLine: null, distance: null, area: null, rect: null, region: null,
     view: { s: 1, x: 0, y: 0, fit: true }, tool: null, draft: [], hover: null, busy: null, background: null, epoch: 0
   };
 
   /* ---------- Settings ---------- */
 
-  const transient = new Set(['example', 'list', 'pair', 'mean', 'distance', 'uMin', 'uMax', 'vMin', 'vMax']);
+  const transient = new Set(['example', 'list', 'pair', 'view', 'distance', 'uMin', 'uMax', 'vMin', 'vMax']);
   const saved = [...$('side').elements].filter(e => e.id && /INPUT|SELECT/.test(e.tagName) && e.type !== 'file' && !transient.has(e.id));
   const KEY = 'browser-piv-settings';
   const readSettings = () => ({
@@ -111,6 +111,14 @@
     if (S.region) o.region = S.region;
     return o;
   }
+  /* Result on display: "frame", "mean" (time average), "phase" (phase average) or "ensemble". */
+  const view = () => $('view').value;
+  const ensembleMode = () => $('algo').value === 'ensemble';
+  const period = () => clampInt('period', 2, 100000, 8);
+  const phase = () => S.pair % period();
+  /* Key of the displayed single result in the validation and deletion lists. */
+  const resultKey = () => view() === 'ensemble' ? 'ensemble' : S.pair;
+  const anyResult = () => !!S.ensemble || S.raw.some(Boolean);
 
   /* ---------- Messages ---------- */
 
@@ -129,7 +137,7 @@
     const get = Images.cached(frames), first = await get(0);
     S.epoch++;
     S.frames = frames; S.get = get; S.noImages = frames.some(f => f.missing); S.size = { w: first.w, h: first.h };
-    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; }
+    if (!keep) { S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); $('subU').value = $('subV').value = 0; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; }
     S.view.fit = true;
     resetResults();
     say('');
@@ -137,8 +145,8 @@
   function resetResults() {
     stop();
     S.epoch++;
-    S.raw = []; S.valid.clear(); S.deleted.clear(); S.background = null; S.pair = 0;
-    $('mean').checked = false;
+    S.raw = []; S.ensemble = null; S.valid.clear(); S.deleted.clear(); S.background = null; S.pair = 0;
+    $('view').value = 'frame';
     refresh();
   }
   async function meanBackground() {
@@ -150,17 +158,60 @@
     }
     return S.background = b;
   }
-  let maskCache = {};
-  function maskArray() {
-    if (!S.masks.length) return null;
-    const key = S.epoch + JSON.stringify(S.masks);
-    if (maskCache.key === key) return maskCache.data;
-    const { w, h } = S.size, c = Object.assign(document.createElement('canvas'), { width: w, height: h }), q = c.getContext('2d');
-    for (const m of S.masks) { q.beginPath(); m.forEach(([x, y]) => q.lineTo(x + 0.5, y + 0.5)); q.fill(); }
-    const p = q.getImageData(0, 0, w, h).data, o = new Uint8Array(w * h);
-    for (let i = 0; i < o.length; i++) o[i] = p[4 * i + 3] > 127 ? 1 : 0;
-    maskCache = { key, data: o };
+  function clearFrameMasks() { S.frameMasks.clear(); S.autoMasks.clear(); }
+  /* Automatic masks are stored as run lengths, starting with the number of free pixels. */
+  function packMask(m) {
+    const runs = [];
+    for (let i = 0, value = 0, start = 0; i <= m.length; i++) if (i === m.length || m[i] !== value) { runs.push(i - start); start = i; value = m[i]; }
+    return runs;
+  }
+  function unpackMask(runs, o) { let at = 0; runs.forEach((n, i) => { if (i % 2) o.fill(1, at, at + n); at += n; }); return o; }
+  const maskCache = new Map();
+  /* Mask of one frame: masks for all frames, masks of this frame and its automatic mask. Averages and ensembles use p = null. */
+  function maskArray(p) {
+    const own = S.frameMasks.get(p) || [], auto = S.autoMasks.get(p), list = [...S.masks, ...own];
+    if (!list.length && !auto) return null;
+    const key = S.epoch + JSON.stringify(list), hit = maskCache.get(p);
+    if (hit && hit.key === key && hit.auto === auto) return hit.data;
+    const { w, h } = S.size, o = new Uint8Array(w * h);
+    if (list.length) {
+      const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), q = c.getContext('2d', { willReadFrequently: true });
+      for (const m of list) { q.beginPath(); m.forEach(([x, y]) => q.lineTo(x + 0.5, y + 0.5)); q.fill(); }
+      const d = q.getImageData(0, 0, w, h).data;
+      for (let i = 0; i < o.length; i++) o[i] = d[4 * i + 3] > 127 ? 1 : 0;
+    }
+    if (auto) unpackMask(auto, o);
+    maskCache.delete(p); maskCache.set(p, { key, auto, data: o });
+    if (maskCache.size > 6) maskCache.delete(maskCache.keys().next().value);
     return o;
+  }
+  function autoMaskSettings() {
+    const on = (box, id, def) => $(box).checked ? num(id) ?? def : null;
+    return {
+      bright: on('amBright', 'amBrightT', 0.8), dark: on('amDark', 'amDarkT', 0.01), contrast: on('amContrast', 'amContrastT', 0.01),
+      median: clampInt('amMedian', 1, 51, 5), smooth: clampInt('amSmooth', 0, 100, 0), grow: clampInt('amGrow', -100, 100, 3), minArea: clampInt('amArea', 0, 1e7, 1000), fill: $('amFill').checked
+    };
+  }
+  async function makeAutoMasks(pairs) {
+    const o = autoMaskSettings(), epoch = S.epoch;
+    if (S.busy) return;
+    if (o.bright === null && o.dark === null && o.contrast === null) return say('Select at least one automatic mask type.', true);
+    let done = 0;
+    const token = S.busy = { fraction: () => done / pairs.length };
+    setBusy();
+    try {
+      for (const p of pairs) {
+        const [a, b] = await Promise.all([S.get(frameIndex(p, 0)), S.get(frameIndex(p, 1))]);
+        await new Promise(q => setTimeout(q));
+        if (S.busy !== token || S.epoch !== epoch) return;
+        S.autoMasks.set(p, packMask(PIV.autoMask(a, b, o))); S.valid.delete(p);
+        done++; setBusy();
+      }
+      stop();
+      const runs = S.autoMasks.get(S.pair) || [], n = runs.reduce((q, v, i) => q + (i % 2 ? v : 0), 0);
+      say('Automatic mask set for ' + pairs.length + (pairs.length > 1 ? ' frames' : ' frame') + '. Masked part of this frame: ' + (100 * n / (S.size.w * S.size.h)).toFixed(1) + ' %.');
+      refresh();
+    } catch (e) { if (S.busy === token) { stop(); fail(e); } }
   }
 
   const examples = {
@@ -189,39 +240,83 @@
   }
   function setBusy() {
     const b = !!S.busy, n = pairCount();
-    $('runOne').hidden = $('runAll').hidden = b; $('stop').hidden = !b;
+    $('runAll').hidden = b; $('runOne').hidden = b || ensembleMode(); $('stop').hidden = !b;
+    $('runAll').textContent = ensembleMode() ? 'Analyze ensemble of all frames' : 'Analyze all frames';
+    for (const id of ['amOne', 'amAll']) $(id).disabled = b || !n || S.noImages;
     $('runOne').disabled = $('runAll').disabled = !n || S.noImages;
     const f = b ? S.busy.fraction() : 0;
     $('bar').firstElementChild.style.width = 100 * f + '%';
     $('bar').setAttribute('aria-valuenow', Math.round(100 * f));
   }
 
+  /* Sends one task to a worker and returns its result. */
+  const ask = (worker, message, progress) => new Promise((ok, no) => {
+    worker.onmessage = e => {
+      if (e.data.error) no(new Error(e.data.error));
+      else if (e.data.result) ok(e.data.result);
+      else if (progress) progress(e.data.progress);
+    };
+    worker.onerror = e => no(new Error(e.message || 'The analysis stopped unexpectedly.'));
+    worker.postMessage(message);
+  });
+  const threads = n => Math.min(n, Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)));
+
+  /* Ensemble correlation: every pass adds the correlation planes of all pairs before the peak search. */
+  async function runEnsemble() {
+    if (S.busy) return;
+    const piv = pivSettings(), pre = preSettings(), epoch = S.epoch, n = pairCount(), t0 = performance.now(), total = n * piv.windows.length;
+    let done = 0;
+    const token = S.busy = { fraction: () => done / total };
+    setBusy(); say('');
+    try {
+      const bg = $('background').checked ? await meanBackground() : null, enhance = k => ({ ...pre, background: bg && bg[k] });
+      const workers = Array.from({ length: threads(n) }, () => { try { const w = new Worker('js/piv-worker.js'); pool.push(w); return w; } catch { return null; } });
+      let state = PIV.ensembleStart(S.size.w, S.size.h, piv);
+      while (!state.done) {
+        const todo = allPairs(), sums = await Promise.all(workers.map(async w => {
+          const own = w ? null : PIV.ensembleSum(state);
+          if (w) await ask(w, { cmd: 'begin', state });
+          while (todo.length && S.busy === token) {
+            const p = todo.shift(), [a, b] = await Promise.all([S.get(frameIndex(p, 0)), S.get(frameIndex(p, 1))]);
+            if (S.busy !== token) return null;
+            if (w) await ask(w, { cmd: 'add', a, b, mask: maskArray(p), pre: enhance(0), preB: enhance(1) });
+            else { await new Promise(q => setTimeout(q)); PIV.ensembleAdd(state, own, PIV.preprocess(a, enhance(0)), PIV.preprocess(b, enhance(1)), maskArray(p)); }
+            done++;
+            if (S.busy === token) setBusy();
+          }
+          return S.busy !== token ? null : w ? ask(w, { cmd: 'end' }) : own;
+        }));
+        if (S.busy !== token || S.epoch !== epoch) return;
+        state = PIV.ensembleEnd(state, sums.reduce((a, b) => PIV.ensembleMerge(a, b)));
+      }
+      stop();
+      S.ensemble = state.done; S.valid.delete('ensemble'); S.deleted.delete('ensemble');
+      $('view').options[3].disabled = false; $('view').value = 'ensemble';
+      say('Ensemble correlation of ' + n + (n > 1 ? ' frames' : ' frame') + ' finished in ' + ((performance.now() - t0) / 1000).toFixed(1) + ' s.');
+      refresh();
+    } catch (e) {
+      if (S.busy === token) { stop(); fail(e); }
+    }
+  }
+
   async function run(pairs) {
     if (S.busy) return;
-    const piv = pivSettings(), pre = preSettings(), mask = maskArray(), epoch = S.epoch;
+    const piv = pivSettings(), pre = preSettings(), epoch = S.epoch;
     const part = new Map(pairs.map(p => [p, 0])), t0 = performance.now();
     const token = S.busy = { fraction: () => [...part.values()].reduce((a, b) => a + b, 0) / part.size };
     setBusy(); say('');
     try {
       const bg = $('background').checked ? await meanBackground() : null;
-      const count = Math.min(pairs.length, Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)));
+      const count = threads(pairs.length);
       const todo = pairs.slice();
       const one = async (worker, p) => {
         const [a, b] = await Promise.all([S.get(frameIndex(p, 0)), S.get(frameIndex(p, 1))]);
         if (S.busy !== token) return;
         if (a.w !== S.size.w || a.h !== S.size.h || b.w !== a.w || b.h !== a.h) throw new Error('The images of frame ' + (p + 1) + ' differ in size from the first image.');
-        const enhance = k => ({ ...pre, background: bg && bg[k] });
+        const mask = maskArray(p), enhance = k => ({ ...pre, background: bg && bg[k] });
         let r;
         if (worker) {
-          r = await new Promise((ok, no) => {
-            worker.onmessage = e => {
-              if (e.data.error) no(new Error(e.data.error));
-              else if (e.data.result) ok(e.data.result);
-              else { part.set(p, e.data.progress); if (S.busy === token) setBusy(); }
-            };
-            worker.onerror = e => no(new Error(e.message || 'The analysis stopped unexpectedly.'));
-            worker.postMessage({ a, b, mask, pre: enhance(0), preB: enhance(1), piv });
-          });
+          r = await ask(worker, { cmd: 'pair', a, b, mask, pre: enhance(0), preB: enhance(1), piv }, f => { part.set(p, f); if (S.busy === token) setBusy(); });
         } else {
           await new Promise(q => setTimeout(q, 20));
           r = PIV.analyze(PIV.preprocess(a, enhance(0)), PIV.preprocess(b, enhance(1)), mask, piv);
@@ -230,7 +325,7 @@
         part.set(p, 1);
         S.raw[p] = r; S.valid.delete(p); S.deleted.delete(p);
         setBusy();
-        if (p === S.pair) refresh();
+        if (p === S.pair) { if (view() === 'ensemble') $('view').value = 'frame'; refresh(); }
       };
       await Promise.all(Array.from({ length: count }, async () => {
         let w = null;
@@ -252,8 +347,8 @@
   /* ---------- Results ---------- */
 
   /* Applies the current masks to a finished analysis, so that a new mask takes effect at once. */
-  function masked(raw) {
-    const m = maskArray();
+  function masked(raw, p) {
+    const m = maskArray(p);
     if (!m) return raw;
     const o = { ...raw, u: raw.u.slice(), v: raw.v.slice(), type: raw.type.slice() }, { w, h } = S.size;
     for (let i = 0; i < o.type.length; i++) {
@@ -263,30 +358,40 @@
     return o;
   }
   function field(p) {
-    if (!S.raw[p]) return null;
+    const raw = p === 'ensemble' ? S.ensemble : S.raw[p];
+    if (!raw) return null;
     let f = S.valid.get(p);
-    if (!f) S.valid.set(p, f = PIV.validateField(masked(S.raw[p]), validationSettings(p)));
+    if (!f) S.valid.set(p, f = PIV.validateField(masked(raw, p === 'ensemble' ? null : p), validationSettings(p)));
     return f;
   }
   function donePairs() {
     const ref = S.raw.find(Boolean);
     return S.raw.map((r, i) => r && r.w === ref.w && r.h === ref.h && r.window === ref.window ? i : -1).filter(i => i >= 0);
   }
+  const averageOf = list => list.length ? PIV.average(list.map(field)) : null;
+  /* Analyzed frames with the same position in the period as the displayed one. */
+  const phaseFrames = (k = phase()) => donePairs().filter(p => p % period() === k);
+  /* Results for export: all phases in the phase view, otherwise all analyzed frames. */
+  function allResults() {
+    if (view() !== 'phase') return S.raw.flatMap((r, p) => r ? [[p + 1, p]] : []).map(([n, p]) => [n, field(p), S.raw[p]]);
+    return Array.from({ length: period() }, (_, k) => [k + 1, averageOf(phaseFrames(k)), null]).filter(e => e[1]);
+  }
   /* Physical quantities of a field. The subtracted flow only shifts u and v. */
   function physical(f) {
     const c = calibration(), k = c.scale / c.dt, su = (num('subU') || 0) / k, sv = (c.yUp ? -1 : 1) * (num('subV') || 0) / k;
     const g2 = su || sv ? { ...f, u: f.u.map(q => q - su), v: f.v.map(q => q - sv) } : f, d = PIV.derive(g2, c);
     if (f.varU) { d.stdU = f.varU.map(q => Math.sqrt(q) * k); d.stdV = f.varV.map(q => Math.sqrt(q) * k); d.tke = f.varU.map((q, i) => 0.5 * (q + f.varV[i]) * k * k); }
+    if (!d.unc) d.unc = d.uncU = d.uncV = new Float64Array(d.u.length).fill(NaN); // not defined for an ensemble
     return Object.assign(d, { px: f.x, py: f.y, pu: g2.u, pv: g2.v, fu: f.u, fv: f.v });
   }
   let shown = null; // derived quantities of the current view
   function update() {
-    const list = donePairs();
-    $('mean').disabled = list.length < 2;
-    if (list.length < 2) $('mean').checked = false;
-    const f = $('mean').checked ? PIV.average(list.map(field)) : field(S.pair);
+    const list = donePairs(), o = $('view').options;
+    o[1].disabled = o[2].disabled = list.length < 2; o[3].disabled = !S.ensemble;
+    if ($('view').selectedOptions[0].disabled) $('view').value = 'frame';
+    const v = view(), f = v === 'mean' ? averageOf(list) : v === 'phase' ? averageOf(phaseFrames()) : field(resultKey());
     shown = f && physical(f);
-    for (const o of $('quantity').options) if (/^(std|tke)/.test(o.value)) o.disabled = !$('mean').checked;
+    for (const q of $('quantity').options) q.disabled = /^(std|tke)/.test(q.value) ? !(f && f.varU) : /^unc/.test(q.value) ? !!f && !f.sigU : false;
     if ($('quantity').selectedOptions[0].disabled) $('quantity').value = 'speed';
   }
   let queued = false;
@@ -315,14 +420,23 @@
 
   function texts() {
     const n = pairCount();
-    $('pair').max = Math.max(0, n - 1); $('pair').value = S.pair; $('pair').disabled = n < 2 || $('mean').checked;
-    $('pairText').textContent = $('mean').checked ? 'Average of ' + donePairs().length + ' frames' : n ? 'Frame (' + (S.pair + 1) + '/' + n + '): ' + S.frames[frameIndex(S.pair, side())].name : 'No frame';
+    const v = view(), last = v === 'phase' ? Math.min(period(), n) : n;
+    $('pair').max = Math.max(0, last - 1); $('pair').value = v === 'phase' ? phase() : S.pair; $('pair').disabled = last < 2 || v === 'mean' || v === 'ensemble';
+    $('viewRow').hidden = $('view').options[1].disabled && $('view').options[3].disabled;
+    $('pairText').textContent = v === 'mean' ? 'Average of ' + donePairs().length + ' frames' : v === 'phase' ? 'Phase (' + (phase() + 1) + '/' + period() + '): average of ' + phaseFrames().length + ' frames' : v === 'ensemble' ? 'Ensemble of ' + S.ensemble.pairs + ' frames' : n ? 'Frame (' + (S.pair + 1) + '/' + n + '): ' + S.frames[frameIndex(S.pair, side())].name : 'No frame';
     const done = S.raw.filter(Boolean).length;
     $('doneText').textContent = done + ' of ' + n + ' frames analyzed.'; $('clearAll').disabled = !done;
-    $('meanText').textContent = $('mean').disabled ? 'At least two analyzed frames are needed.' : 'Frames in the average: ' + donePairs().length + '.';
+    const few = donePairs().length < 2, cycles = Math.floor(donePairs().length / period());
+    $('meanText').textContent = few ? 'At least two analyzed frames are needed.' : 'Frames in the time average: ' + donePairs().length + '.'; $('showMean').disabled = $('showPhase').disabled = few;
+    $('phaseText').textContent = few ? '' : 'Complete periods: ' + cycles + '. ' + (cycles < 2 ? 'At least two periods are needed for an average.' : 'Select the phase with the slider under Tools.');
+    $('algoText').textContent = ensembleMode() ? 'One mean velocity field is calculated from all frames together. Suitable for low seeding density or noisy images of a steady mean flow.' : 'Every frame gives its own velocity field.';
+    $('repeatLastPass').disabled = ensembleMode();
+    const mine = (S.frameMasks.get(S.pair) || []).length;
+    $('maskText').textContent = 'Masks for all frames: ' + S.masks.length + '. Masks of this frame: ' + mine + (S.autoMasks.has(S.pair) ? ' and one automatic mask' : '') + '.' + (S.autoMasks.size ? ' Frames with an automatic mask: ' + S.autoMasks.size + '.' : '');
+    $('amClear').disabled = !S.autoMasks.size;
     $('imsize').textContent = S.size ? 'Image size: ' + S.size.w + ' x ' + S.size.h + ' px, ' + S.frames.length + ' images.' + (S.noImages ? ' This session was saved without images. Load the images again to repeat the analysis.' : '') : '';
-    $('uncNote').textContent = !/^unc/.test($('quantity').value) ? '' : $('mean').checked
-      ? 'Standard uncertainty of the time average: the standard deviation divided by the square root of the number of frames.'
+    $('uncNote').textContent = !/^unc/.test($('quantity').value) ? '' : v === 'mean' || v === 'phase'
+      ? 'Standard uncertainty of the average: the standard deviation divided by the square root of the number of frames.'
       : 'Standard uncertainty (one standard deviation) from the correlation statistics of the matched images, after Wieneke (2015). Two or more passes are recommended. Replaced vectors have no value.';
     $('subText').textContent = 'The subtracted flow is given in ' + unit('u') + '.';
     if ($('list').options.length !== S.frames.length || $('list').dataset.epoch !== String(S.frames.length && S.frames[0].name)) {
@@ -344,12 +458,13 @@
     $('limState').textContent = S.rect || S.region ? 'Limit active: ' + [S.rect && 'rectangle', S.region && 'freehand region'].filter(Boolean).join(' and ') + '.' : 'Limit inactive.';
     $('limClear').disabled = !(S.rect || S.region);
     $('fillSize').disabled = $('fill').value !== 'near' || !$('interpolate').checked; $('fill').disabled = !$('interpolate').checked;
-    for (const id of ['limRect', 'limFree', 'limAuto']) $(id).disabled = !S.raw.some(Boolean);
+    for (const id of ['limRect', 'limFree', 'limAuto']) $(id).disabled = !anyResult();
     $('histDraw').disabled = $('scatDraw').disabled = !shown;
-    $('maskUndo').disabled = $('maskClear').disabled = !S.masks.length; $('areaClear').disabled = !S.area; $('lineClear').disabled = !S.line; $('roiClear').disabled = !S.roi; $('originClear').disabled = !S.origin;
-    $('deleteUndo').disabled = !(S.deleted.get(S.pair) || []).length;
-    for (const id of ['saveCsv', 'savePng', 'saveSvg', 'saveTec', 'saveVtk', 'meanU', 'meanV']) $(id).disabled = !shown;
-    $('saveAll').disabled = !S.raw.some(Boolean); $('saveSes').disabled = !n; $('sesImages').disabled = S.noImages;
+    $('maskUndo').disabled = !scopeMasks().length; $('maskClear').disabled = !S.masks.length && !S.frameMasks.size; $('areaClear').disabled = !S.area; $('lineClear').disabled = !S.line; $('roiClear').disabled = !S.roi; $('originClear').disabled = !S.origin;
+    $('deleteUndo').disabled = !(S.deleted.get(resultKey()) || []).length;
+    for (const id of ['saveCsv', 'savePng', 'saveSvg', 'saveTec', 'saveVtk', 'meanU', 'meanV', 'saveMat']) $(id).disabled = !shown;
+    $('saveAll').textContent = 'Text file, all ' + (v === 'phase' ? 'phases' : 'frames') + ' (CSV)'; $('saveMatAll').textContent = 'MATLAB file, all ' + (v === 'phase' ? 'phases' : 'frames') + ' (MAT)';
+    $('saveAll').disabled = $('saveMatAll').disabled = !S.raw.some(Boolean); $('saveSes').disabled = !n; $('sesImages').disabled = S.noImages;
     $('sesText').textContent = done + ' of ' + n + ' frames are analyzed.';
     $('refVal').disabled = $('refPos').value === 'none'; $('refText').textContent = 'Length (' + unit('u') + '), empty = automatic';
     $('saveProfile').disabled = !(shown && S.line);
@@ -435,6 +550,7 @@
     c.restore();
   }
 
+  let autoLayer = {};
   /* Draws the scene. t: { s, x, y } maps image pixels to device-independent canvas pixels. */
   function scene(c, t, px) {
     const X = x => x * t.s + t.x, Y = y => y * t.s + t.y, { w, h } = S.size, k = mapOn() ? $('quantity').value : '';
@@ -497,7 +613,17 @@
       c.strokeStyle = $('colStream').value; c.lineWidth = 1.6 * px; c.stroke();
     }
     const path = (pts, close) => { c.beginPath(); pts.forEach(p => c.lineTo(X(p[0] + 0.5), Y(p[1] + 0.5))); if (close) c.closePath(); };
-    for (const m of S.masks) { path(m, true); c.fillStyle = '#c8202099'; c.fill(); }
+    const single = view() === 'frame', auto = single && S.autoMasks.get(S.pair);
+    if (auto) {
+      if (autoLayer.runs !== auto) {
+        const o = Object.assign(document.createElement('canvas'), { width: w, height: h }), q = o.getContext('2d'), d = q.createImageData(w, h), m = unpackMask(auto, new Uint8Array(w * h));
+        for (let i = 0; i < m.length; i++) if (m[i]) { d.data[4 * i] = 200; d.data[4 * i + 1] = d.data[4 * i + 2] = 32; d.data[4 * i + 3] = 153; }
+        q.putImageData(d, 0, 0);
+        autoLayer = { runs: auto, image: o };
+      }
+      c.drawImage(autoLayer.image, t.x, t.y, w * t.s, h * t.s);
+    }
+    for (const m of single ? [...S.masks, ...(S.frameMasks.get(S.pair) || [])] : S.masks) { path(m, true); c.fillStyle = '#c8202099'; c.fill(); }
     if (S.area) { path(S.area, true); c.strokeStyle = '#ffe14d'; c.lineWidth = 2 * px; c.stroke(); }
     if (S.line) { path(S.line); c.strokeStyle = '#000'; c.lineWidth = 5 * px; c.stroke(); c.strokeStyle = '#ffe14d'; c.lineWidth = 2.5 * px; c.stroke(); }
     return { X, Y, path };
@@ -610,6 +736,8 @@
     scale: 'Drag along a known distance in the image.', profile: 'Click the points of the line.', area: 'Click the corners of the area.', distance: 'Drag between two points.',
     origin: 'Click the position of the coordinate origin.', delete: 'Click vectors to delete them.'
   };
+  /* Mask list that the drawing tools change. */
+  const scopeMasks = () => $('maskScope').value === 'frame' ? S.frameMasks.get(S.pair) || [] : S.masks;
   const isPoly = t => t === 'mask' || t === 'profile' || t === 'area';
   function setTool(t) {
     S.tool = S.tool === t ? null : t; S.draft = []; S.hover = null;
@@ -633,7 +761,7 @@
   function finishTool() {
     if (isPoly(S.tool) && S.draft.length < minPoints()) return;
     const d = S.draft, t = S.tool, inX = v => Math.max(0, Math.min(S.size.w, Math.round(v))), inY = v => Math.max(0, Math.min(S.size.h, Math.round(v)));
-    if (t === 'mask') { S.masks.push(d.map(p => p.map(q => +q.toFixed(1)))); S.valid.clear(); }
+    if (t === 'mask') { if ($('maskScope').value === 'frame' && !S.frameMasks.has(S.pair)) S.frameMasks.set(S.pair, []); scopeMasks().push(d.map(p => p.map(q => +q.toFixed(1)))); S.valid.clear(); }
     if (d.length > 1) {
       const [a, b] = [d[0], d[d.length - 1]], L = Math.hypot(a[0] - b[0], a[1] - b[1]);
       if (t === 'roi') {
@@ -647,8 +775,8 @@
       if (t === 'area' && d.length > 2) S.area = d.slice();
     }
     setTool(t);
-    if (t === 'roi' && S.raw.some(Boolean)) say('Select Analyze to apply the new region.');
-    if (t === 'mask') say('Mask ' + S.masks.length + ' is set.' + (S.raw.some(Boolean) ? ' Vectors inside are excluded. A new analysis also refines the vectors along its edge.' : ''));
+    if (t === 'roi' && anyResult()) say('Select Analyze to apply the new region.');
+    if (t === 'mask') say('Mask ' + scopeMasks().length + ($('maskScope').value === 'frame' ? ' of frame ' + (S.pair + 1) : '') + ' is set.' + (anyResult() ? ' Vectors inside are excluded. A new analysis also refines the vectors along its edge.' : ''));
     refresh();
   }
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left - S.view.x) / S.view.s - 0.5, (e.clientY - r.top - S.view.y) / S.view.s - 0.5]; };
@@ -660,9 +788,9 @@
     if (isPoly(S.tool)) { if (nearStart(p)) return finishTool(); const q = S.draft[S.draft.length - 1]; if (!q || Math.hypot(q[0] - p[0], q[1] - p[1]) * S.view.s > 5) S.draft.push(p); polyHint(); draw(); return; }
     if (S.tool === 'origin') { S.origin = p.map(q => +q.toFixed(1)); setTool('origin'); return refresh(); }
     if (S.tool === 'delete') {
-      if (!shown || $('mean').checked) return say('Select a single analyzed pair before deleting vectors.', true);
+      if (!shown || view() === 'mean' || view() === 'phase') return say('Select a single analyzed frame before deleting vectors.', true);
       const i = nearest(p);
-      if (i >= 0 && shown.type[i]) { const l = S.deleted.get(S.pair) || []; if (!l.includes(i)) l.push(i); S.deleted.set(S.pair, l); S.valid.delete(S.pair); refresh(); }
+      if (i >= 0 && shown.type[i]) { const k = resultKey(), l = S.deleted.get(k) || []; if (!l.includes(i)) l.push(i); S.deleted.set(k, l); S.valid.delete(k); refresh(); }
       return;
     }
     canvas.setPointerCapture(e.pointerId); drag = { draw: true }; S.draft = [p];
@@ -791,9 +919,9 @@
       ['Mean u', fmt(U.mean) + ' ± ' + fmt(U.std) + ' ' + un], ['Mean v', fmt(V.mean) + ' ± ' + fmt(V.std) + ' ' + un],
       ['Max u', ext(shown.u, Math.max, -Infinity)], ['Min u', ext(shown.u, Math.min, Infinity)], ['Max v', ext(shown.v, Math.max, -Infinity)], ['Min v', ext(shown.v, Math.min, Infinity)],
       ['Mean magnitude', fmt(M.mean) + ' ± ' + fmt(M.std) + ' ' + un], ['Max magnitude', ext(shown.speed, Math.max, -Infinity)],
-      ...(shown.unc ? [['Mean uncertainty u', fmt(PIV.meanStd(shown.uncU).mean) + ' ' + un], ['Mean uncertainty v', fmt(PIV.meanStd(shown.uncV).mean) + ' ' + un]] : []),
+      ...(shown.unc.some(q => q === q) ? [['Mean uncertainty u', fmt(PIV.meanStd(shown.uncU).mean) + ' ' + un], ['Mean uncertainty v', fmt(PIV.meanStd(shown.uncV).mean) + ' ' + un]] : []),
       ['Vectors', n.toLocaleString('en-US') + ' (' + shown.w + ' x ' + shown.h + ')'],
-      ...($('mean').checked ? [] : [['Valid', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %']])]);
+      ...(view() === 'mean' || view() === 'phase' ? [] : [['Valid', (n ? 100 * (c[1] + c[3]) / n : 0).toFixed(1) + ' %']])]);
   }
 
   /* ---------- Plot window: velocity limits, histogram, scatter plot ---------- */
@@ -810,8 +938,8 @@
 
   /* Unfiltered displacements of the current frame or of all analyzed frames. */
   function limitData() {
-    const list = $('limAll').checked ? donePairs() : S.raw[S.pair] ? [S.pair] : [], u = [], v = [];
-    for (const p of list) { const f = masked(S.raw[p]); for (let i = 0; i < f.u.length; i++) if (f.type[i] && f.u[i] === f.u[i]) { u.push(f.u[i]); v.push(f.v[i]); } }
+    const ens = view() === 'ensemble', list = ens ? ['ensemble'] : $('limAll').checked ? donePairs() : S.raw[S.pair] ? [S.pair] : [], u = [], v = [];
+    for (const p of list) { const f = ens ? masked(S.ensemble, null) : masked(S.raw[p], p); for (let i = 0; i < f.u.length; i++) if (f.type[i] && f.u[i] === f.u[i]) { u.push(f.u[i]); v.push(f.v[i]); } }
     return [u, v];
   }
   function plotAxes(xr, yr, xl, yl) {
@@ -875,7 +1003,7 @@
     }
     if (!shown) { plotAxes([0, 1], [0, 1], '', ''); pc.restore(); $('plotNote').textContent = 'This frame has no analysis yet.'; return; }
     const use = a => Array.from(a).filter((v, i) => v === v && shown.type[i]);
-    $('plotNote').textContent = $('mean').checked ? 'Time average' : 'Frame ' + (S.pair + 1);
+    $('plotNote').textContent = { mean: 'Time average', phase: 'Phase ' + (phase() + 1), ensemble: 'Ensemble correlation', frame: 'Frame ' + (S.pair + 1) }[view()];
     if (W.kind === 'scatter') {
       $('plotTitle').textContent = 'Scatter plot u and v';
       const x = use(shown.u), y = use(shown.v), A = plotAxes(span(x), span(y), 'u (' + un + ')', 'v (' + un + ')');
@@ -964,13 +1092,40 @@
   }
   $('saveTec').onclick = () => exporting(() => save(stem() + '.dat', new Blob([gridFile('tec')], { type: 'text/plain' })))();
   $('saveVtk').onclick = () => exporting(() => save(stem() + '.vtk', new Blob([gridFile('vtk')], { type: 'text/plain' })))();
-  const stem = () => $('mean').checked ? 'piv_average' : 'piv_frame_' + String(S.pair + 1).padStart(4, '0');
+  const four = n => String(n + 1).padStart(4, '0');
+  const stem = () => ({ mean: 'piv_average', ensemble: 'piv_ensemble', phase: 'piv_phase_' + four(phase()), frame: 'piv_frame_' + four(S.pair) })[view()];
   $('saveCsv').onclick = exporting(() => save(stem() + '.csv', csv([head(), ...rows(shown, [])])));
   $('saveAll').onclick = exporting(() => {
-    const o = [['frame', ...head()]];
-    S.raw.forEach((r, p) => { if (r) for (const q of rows(physical(field(p)), [p + 1])) o.push(q); });
-    return save('piv_all_frames.csv', csv(o));
+    const name = view() === 'phase' ? 'phase' : 'frame', o = [[name, ...head()]];
+    for (const [n, f] of allResults()) for (const q of rows(physical(f), [n])) o.push(q);
+    return save('piv_all_' + name + 's.csv', csv(o));
   });
+  /* Variables of the MAT file. list: [number, validated field, raw field or null, result key] per frame; one frame gives matrices, several give cells. */
+  function matVariables(list, single) {
+    const c = calibration(), k = velocityScale(), smooth = $('useSmooth').checked, cells = {}, put = (name, v) => { (cells[name] ??= []).push(v); };
+    for (const [, f, raw, key] of list) {
+      const d = physical(f), { w, h } = d, m = data => data ? { w, h, data } : null, plain = smooth && raw ? PIV.validateField(raw, { ...validationSettings(key), smooth: 0 }) : f;
+      const first = raw || f, scaled = (a, q) => m(Float64Array.from(a, z => z * q));
+      put('x', m(Float64Array.from({ length: w * h }, (_, i) => d.x[i % w]))); put('y', m(Float64Array.from({ length: w * h }, (_, i) => d.y[(i / w) | 0])));
+      put('u_original', scaled(first.u, k[0])); put('v_original', scaled(first.v, k[1])); put('typevector_original', m(first.type));
+      put('u_filtered', scaled(plain.u, k[0])); put('v_filtered', scaled(plain.v, k[1])); put('typevector_filtered', m(f.type));
+      put('u_smoothed', smooth ? scaled(f.u, k[0]) : null); put('v_smoothed', smooth ? scaled(f.v, k[1]) : null);
+      for (const [name, q] of [['u_component', 'u'], ['v_component', 'v'], ['velocity_magnitude', 'speed'], ['vorticity', 'vorticity'], ['divergence', 'divergence'], ['q_criterion', 'q'], ['shear_rate', 'shear'], ['strain_rate', 'strain'], ['vectorangle', 'angle'],
+        ['correlation_map', 'corr'], ['uncertainty_map', 'unc'], ['uncertainty_u', 'uncU'], ['uncertainty_v', 'uncV'], ['std_u', 'stdU'], ['std_v', 'stdV'], ['tke', 'tke']]) put(name, m(d[q]));
+    }
+    const o = Object.fromEntries(Object.entries(cells).map(([name, v]) => [name, single ? v[0] : v]));
+    return {
+      ...o, frame: single ? list[0][0] : { w: 1, h: list.length, data: list.map(e => e[0]) }, calxy: c.scale, calu: k[0], calv: k[1], units: c.on ? '[m] respectively [m/s]' : '[px] respectively [px/frame]',
+      information: ['Variable names follow the MAT export of PIVlab.', 'With several frames, each variable is a cell array and "frame" lists the frame or phase numbers.', 'typevector: 0 masked, 1 measured, 2 replaced or rejected, 3 second correlation peak.',
+        'u_original, v_original: result of the correlation.', 'u_filtered, v_filtered: after validation and interpolation.', 'u_smoothed, v_smoothed: after smoothing, empty if smoothing is off.', 'u_component, v_component and the derived quantities include smoothing and the subtracted flow.', 'uncertainty_*: standard uncertainty (one standard deviation).']
+    };
+  }
+  $('saveMat').onclick = exporting(() => {
+    const v = view(), f = v === 'mean' ? averageOf(donePairs()) : v === 'phase' ? averageOf(phaseFrames()) : field(resultKey());
+    const raw = v === 'frame' ? masked(S.raw[S.pair], S.pair) : v === 'ensemble' ? masked(S.ensemble, null) : null;
+    return save(stem() + '.mat', MatFile.file(matVariables([[v === 'phase' ? phase() + 1 : v === 'frame' ? S.pair + 1 : 0, f, raw, resultKey()]], true)));
+  });
+  $('saveMatAll').onclick = exporting(() => save(view() === 'phase' ? 'piv_all_phases.mat' : 'piv_all_frames.mat', MatFile.file(matVariables(allResults().map(([n, f, raw]) => [n, f, raw && masked(raw, n - 1), n - 1]), false))));
   $('saveProfile').onclick = exporting(() => {
     const L = calibration().on ? 'm' : 'px';
     return save(stem() + '_profile.csv', csv([['distance [' + L + ']', ...head().slice(2, -1)], ...profile().map(e => [n7(e.s), ...cols.map(k => n7(e.at(k)))])]));
@@ -1030,24 +1185,28 @@
     if (S.busy) throw new Error('The analysis is still running. Save the session when it has finished.');
     say('Saving the session.');
     const meta = {
-      software: ABOUT.name, version: 1, settings: readSettings(), size: S.size, frames: S.frames.map(f => f.name), pair: S.pair, side: side(), mean: $('mean').checked,
+      software: ABOUT.name, version: 1, settings: readSettings(), size: S.size, frames: S.frames.map(f => f.name), pair: S.pair, side: side(), view: view(), frameMasks: [...S.frameMasks], autoMasks: [...S.autoMasks],
       deleted: [...S.deleted], line: S.line, area: S.area, distance: S.distance, scaleLine: S.scaleLine
     };
-    await save('piv_session.bpiv', await Session.pack(meta, S.raw, $('sesImages').checked && !S.noImages ? S.frames : null));
+    await save('piv_session.bpiv', await Session.pack(meta, S.raw, S.ensemble, $('sesImages').checked && !S.noImages ? S.frames : null));
     say('Session saved.');
   });
   async function loadSession(file) {
     try {
       say('Loading the session.');
-      const { header: o, raw, frames } = await Session.unpack(file);
+      const { header: o, raw, ensemble, frames } = await Session.unpack(file);
       await openFrames(frames);
       $('example').value = '';
       applySettings(o.settings);
-      S.raw = raw;
+      S.raw = raw; S.ensemble = ensemble;
+      const frameList = l => (Array.isArray(l) ? l : []).filter(e => Array.isArray(e) && Number.isInteger(e[0]) && Array.isArray(e[1])), area = S.size.w * S.size.h;
+      S.frameMasks = new Map(frameList(o.frameMasks).map(([p, l]) => [p, l.filter(m => pointList(m, 3))]));
+      S.autoMasks = new Map(frameList(o.autoMasks).filter(([, l]) => l.every(q => Number.isInteger(q) && q >= 0) && l.reduce((a, q) => a + q, 0) === area));
       S.deleted = new Map((Array.isArray(o.deleted) ? o.deleted : []).filter(e => Array.isArray(e) && Array.isArray(e[1]) && e[1].every(Number.isInteger)));
       S.line = pointList(o.line, 2); S.area = pointList(o.area, 3); S.distance = pointList(o.distance, 2); S.scaleLine = pointList(o.scaleLine, 2);
       S.pair = Math.min(Math.max(0, pairCount() - 1), Math.max(0, o.pair | 0));
-      $('toggle').setAttribute('aria-pressed', String(!!o.side)); $('mean').checked = !!o.mean;
+      $('toggle').setAttribute('aria-pressed', String(!!o.side)); for (const q of $('view').options) q.disabled = false;
+      $('view').value = ['mean', 'phase', 'ensemble'].includes(o.view) ? o.view : o.mean ? 'mean' : 'frame';
       refresh();
       say('Session loaded: ' + raw.filter(Boolean).length + ' of ' + pairCount() + ' frames analyzed.');
     } catch (e) { fail(e); }
@@ -1057,7 +1216,7 @@
   /* ---------- Events ---------- */
 
   const allPairs = () => Array.from({ length: pairCount() }, (_, i) => i);
-  $('runAll').onclick = () => run(allPairs());
+  $('runAll').onclick = () => ensembleMode() ? runEnsemble() : run(allPairs());
   $('runOne').onclick = () => run([S.pair]);
   $('stop').onclick = () => { stop(); say('Analysis stopped.'); refresh(); };
   $('side').onsubmit = e => e.preventDefault();
@@ -1067,17 +1226,20 @@
   $('stage').addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) open([...e.dataTransfer.files]); });
   async function openExample(name) { await openFrames(examples[name]()); await run([0]); }
   $('example').onchange = e => { if (e.target.value) { $('sequence').value = 'pairs'; openExample(e.target.value).catch(fail); } };
-  $('sequence').addEventListener('change', resetResults);
+  $('sequence').addEventListener('change', () => { clearFrameMasks(); resetResults(); });
   $('pair').oninput = e => { S.pair = +e.target.value; refresh(); };
   document.querySelectorAll('[data-tool]').forEach(b => { b.setAttribute('aria-pressed', false); b.onclick = () => { if (S.size) setTool(b.dataset.tool); }; });
   $('hintCancel').onclick = () => setTool(S.tool); $('hintDone').onclick = () => finishTool(); $('hintUndo').onclick = undoPoint;
   $('roiClear').onclick = () => { S.roi = null; refresh(); };
-  const maskRemoved = () => { S.valid.clear(); if (S.raw.some(Boolean)) say('Select Analyze to calculate the vectors in the uncovered region.'); refresh(); };
-  $('maskUndo').onclick = () => { S.masks.pop(); maskRemoved(); };
+  $('amOne').onclick = () => makeAutoMasks([S.pair]); $('amAll').onclick = () => makeAutoMasks(allPairs());
+  $('showMean').onclick = () => { $('view').value = 'mean'; refresh(); }; $('showPhase').onclick = () => { $('view').value = 'phase'; refresh(); };
+  const maskRemoved = () => { S.valid.clear(); if (anyResult()) say('Select Analyze to calculate the vectors in the uncovered region.'); refresh(); };
+  $('maskUndo').onclick = () => { scopeMasks().pop(); maskRemoved(); };
+  $('amClear').onclick = () => { S.autoMasks.clear(); maskRemoved(); };
   $('originClear').onclick = () => { S.origin = null; refresh(); };
-  $('deleteUndo').onclick = () => { S.deleted.get(S.pair).pop(); S.valid.delete(S.pair); refresh(); };
+  $('deleteUndo').onclick = () => { S.deleted.get(resultKey()).pop(); S.valid.delete(resultKey()); refresh(); };
   
-  $('maskClear').onclick = () => { S.masks = []; maskRemoved(); };
+  $('maskClear').onclick = () => { S.masks = []; S.frameMasks.clear(); maskRemoved(); };
   $('lineClear').onclick = () => { S.line = null; refresh(); };
   $('areaClear').onclick = () => { S.area = null; refresh(); };
   $('clearAll').onclick = resetResults;
@@ -1090,7 +1252,7 @@
   $('toggle').onclick = () => { $('toggle').setAttribute('aria-pressed', !side()); refresh(); };
   $('list').onchange = e => { const i = +e.target.value, s = $('sequence').value === 'series'; S.pair = Math.min(pairCount() - 1, s ? i : i >> 1); $('toggle').setAttribute('aria-pressed', String(s ? i > S.pair : i % 2 === 1)); refresh(); };
   $('synMake').onclick = () => { $('sequence').value = 'pairs'; openFrames(examples.synthetic()).then(() => say('Synthetic images created. Select Analyze to process them.')).catch(fail); };
-  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.noImages = false; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
+  $('newSession').onclick = () => { closeMenus(); openPanel('images'); stop(); S.frames = []; S.noImages = false; S.size = shown = backdrop = null; backdropKey = ''; S.roi = S.origin = S.line = S.scaleLine = S.distance = S.area = S.rect = S.region = null; S.masks = []; clearFrameMasks(); for (const id of ['refPx', 'refMm', 'dt', 'cMin', 'cMax', 'refVal']) $(id).value = ''; $('subU').value = $('subV').value = 0; $('example').value = ''; resetResults(); say('Select Load images to start.'); };
 
   /* ---------- Menu bar and panels ---------- */
 
@@ -1112,15 +1274,16 @@
   document.addEventListener('click', e => { if (!e.target.closest('.menu')) closeMenus(); });
   addEventListener('keydown', e => { if (e.key === 'Escape') { closeMenus(); if (W.kind && !W.draft) plotClose(); } });
 
-  const analysisIds = new Set(['clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'passes', 'w1', 'w2', 'w3', 'w4', 'step1', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
-  const displayIds = new Set(['quantity', 'plotType', 'refPos', 'refVal', 'fontSize', 'fontName', 'figWidth', 'figDpi', 'sesImages', 'lines', 'levels', 'colLines', 'barPos', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'mean', 'subU', 'subV', 'histSel', 'bins']);
+  const analysisIds = new Set(['algo', 'clahe', 'claheSize', 'highpass', 'highpassSize', 'denoise', 'denoiseSize', 'cap', 'stretch', 'background', 'passes', 'w1', 'w2', 'w3', 'w4', 'step1', 'subpixel', 'deform', 'linearCorrelation', 'repeatLastPass', 'noAutocorrelation']);
+  const displayIds = new Set(['quantity', 'plotType', 'refPos', 'refVal', 'fontSize', 'fontName', 'figWidth', 'figDpi', 'sesImages', 'lines', 'levels', 'colLines', 'barPos', 'every', 'vScale', 'vWidth', 'cMin', 'cMax', 'opacity', 'cmap', 'colValid', 'colInter', 'streams', 'streamN', 'colStream', 'view', 'period', 'maskScope', 'subU', 'subV', 'histSel', 'bins']);
   $('side').addEventListener('change', e => {
     const id = e.target.id;
     if (e.target.type === 'file' || ['example', 'sequence', 'list', 'pair'].includes(id)) return;
     if (id.startsWith('syn')) return remember();
+    if (/^am[A-Z]/.test(id)) { remember(); if (S.autoMasks.has(S.pair)) makeAutoMasks([S.pair]); return; } // keeps the visible mask up to date
     if (id === 'quantity') $('cMin').value = $('cMax').value = '';
     const passesOk = /^(passes|w[1-4]|step1)$/.test(id) ? checkPasses(id) : true;
-    if (passesOk && analysisIds.has(id) && S.raw.some(Boolean)) say('Select Analyze to apply the changed settings.');
+    if (passesOk && analysisIds.has(id) && anyResult()) say('Select Analyze to apply the changed settings.');
     if (!displayIds.has(id)) S.valid.clear();
     remember(); refresh();
   });

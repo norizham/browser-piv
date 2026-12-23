@@ -131,4 +131,35 @@ for (const noise of [0.1, 0.2]) {
   check('uncertainty at noise ' + noise + ', relative deviation from the true error', Math.abs(Math.sqrt(u / e) - 1), 0.25);
   check('errors outside two standard uncertainties (%)', 100 - 100 * inside / n, 8);
 }
+
+/* 6. Ensemble correlation: 12 noisy image pairs with few particles */
+{
+  const flow = (x, y) => [3 + (y - 128) * 0.02, -1.5], o = { windows: [64, 32, 16], subpixel: '3pt', deform: 'linear' }, m = new Uint8Array(256 * 256).fill(1, 0, 256 * 60);
+  const list = Array.from({ length: 12 }, (_, i) => PIV.synthetic({ w: 256, h: 256, flow, seed: i + 1, density: 0.004, noise: 0.1 }));
+  let s = PIV.ensembleStart(256, 256, o);
+  while (!s.done) {
+    const parts = [PIV.ensembleSum(s), PIV.ensembleSum(s)];
+    list.forEach((p, i) => PIV.ensembleAdd(s, parts[i % 2], p.a, p.b, m));
+    s = PIV.ensembleEnd(s, PIV.ensembleMerge(...parts));
+  }
+  const f = s.done;
+  let e = 0, n = 0, bad = 0;
+  for (let i = 0; i < f.u.length; i++) {
+    const y = f.y[(i / f.w) | 0], t = flow(0, y);
+    if ((f.type[i] === 0) !== (y < 60)) bad++;
+    if (f.type[i]) { e += (f.u[i] - t[0]) ** 2 + (f.v[i] - t[1]) ** 2; n += 2; }
+  }
+  check('ensemble correlation, root mean square error (px)', Math.sqrt(e / n), 0.08);
+  check('ensemble correlation, vectors with a wrong mask state', bad, 0);
+}
+
+/* 7. Automatic masks: bright disk of 24 px radius, grown by 3 px, with a hole and a small bright spot */
+{
+  const w = 200, h = 160, d = new Float32Array(w * h).fill(0.1), r = (i, x, y) => Math.hypot(i % w - x, ((i / w) | 0) - y);
+  for (let i = 0; i < d.length; i++) if ((r(i, 80, 70) < 24 && r(i, 80, 70) > 6) || r(i, 160, 120) < 5) d[i] = 0.95;
+  const m = PIV.autoMask({ w, h, data: d }, { w, h, data: d }, { bright: 0.8, dark: null, contrast: null, median: 5, smooth: 0, grow: 3, minArea: 400, fill: true });
+  let bad = 0;
+  for (let i = 0; i < m.length; i++) if (m[i] !== (r(i, 80, 70) < 26.7 ? 1 : 0)) bad++;
+  check('automatic mask, wrong pixels', bad, 40);
+}
 process.exitCode = failed ? 1 : 0;

@@ -6,15 +6,15 @@ const Session = (() => {
   const fields = ['x', 'y', 'u', 'v', 'u2', 'v2', 'corr', 'sigU', 'sigV', 'type'];
   const needed = 'A current version of Chrome, Edge, Firefox or Safari is needed for session files.';
 
-  async function pack(meta, raw, frames) {
+  async function pack(meta, raw, ensemble, frames) {
     if (typeof CompressionStream === 'undefined') throw new Error(needed);
     const blocks = [], header = { ...meta, results: [], images: [] };
-    raw.forEach((r, pair) => {
-      if (!r) return;
-      const e = { pair, w: r.w, h: r.h, window: r.window, step: r.step, firstPassRejected: r.firstPassRejected, arrays: [] };
+    for (const [pair, r] of [...raw.entries(), ['ensemble', ensemble]]) {
+      if (!r) continue;
+      const e = { pair, pairs: r.pairs, w: r.w, h: r.h, window: r.window, step: r.step, firstPassRejected: r.firstPassRejected, arrays: [] };
       for (const k of fields) if (r[k]) { e.arrays.push([k, r[k].constructor.name, r[k].length]); blocks.push(r[k]); }
       header.results.push(e);
-    });
+    }
     if (frames) {
       const done = new Set();
       for (const f of frames) {
@@ -39,16 +39,17 @@ const Session = (() => {
       const n = new Uint32Array(await all.slice(8, 12).arrayBuffer())[0], header = JSON.parse(await all.slice(12, 12 + n).text());
       let at = 12 + n;
       const take = size => { if (!(size >= 0) || at + size > all.size) throw wrong; at += size; return all.slice(at - size, at); };
+      let ensemble = null;
       const raw = [], files = [], memory = [], count = q => Number.isInteger(q) && q > 0;
       for (const e of header.results) {
         const r = { w: e.w, h: e.h, window: e.window, step: e.step, firstPassRejected: e.firstPassRejected };
-        if (!count(r.w) || !count(r.h) || !Number.isInteger(e.pair) || e.pair < 0 || e.pair >= header.frames.length) throw wrong;
+        if (!count(r.w) || !count(r.h) || (e.pair !== 'ensemble' && !(Number.isInteger(e.pair) && e.pair >= 0 && e.pair < header.frames.length))) throw wrong;
         for (const [k, type, length] of e.arrays) {
           if (!fields.includes(k) || !Object.hasOwn(types, type) || length !== (k === 'x' ? r.w : k === 'y' ? r.h : r.w * r.h)) throw wrong;
           r[k] = new types[type](await take(length * types[type].BYTES_PER_ELEMENT).arrayBuffer());
         }
         if (['x', 'y', 'u', 'v', 'corr', 'type'].some(k => !r[k])) throw wrong;
-        raw[e.pair] = r;
+        if (e.pair === 'ensemble') ensemble = { ...r, pairs: e.pairs | 0 }; else raw[e.pair] = r;
       }
       for (const e of header.images) {
         const b = take(e.size);
@@ -63,7 +64,7 @@ const Session = (() => {
         frames = header.frames.map(name => ({ name: String(name), missing: true, load: async () => ({ w, h, data: new Float32Array(w * h) }) }));
       }
       if (frames.length !== header.frames.length) throw wrong;
-      return { header, raw, frames };
+      return { header, raw, ensemble, frames };
     } catch (e) { console.error(e); throw wrong; }
   }
   return { pack, unpack };

@@ -582,7 +582,37 @@
 
   /* ---------- Correlation analysis ---------- */
 
-  const fillMin = a => { let m = Infinity; for (let i = 0; i < a.length; i++) if (a[i] < m) m = a[i]; return m; };
+
+  /* First window position in the padded image and number of windows, centered on a region of N pixels. */
+  function grid(N, ia, step, P) {
+    const span = step * Math.floor(N / step), count = Math.floor((span - ia) / step) + 1;
+    return { first: P + Math.round(Math.max(0, N - (span - ia) - ia - 2) / 2), count };
+  }
+  /* Region of an image with a border of P pixels, filled with the given value or the minimum of the region. */
+  function padded(img, [rx, ry, W, H], P, value) {
+    const w = W + 2 * P, row = y => img.data.subarray((ry + y) * img.w + rx, (ry + y) * img.w + rx + W);
+    if (value === undefined) { value = Infinity; for (let y = 0; y < H; y++) for (const q of row(y)) if (q < value) value = q; }
+    const p = new Float64Array(w * (H + 2 * P)).fill(value);
+    for (let y = 0; y < H; y++) p.set(row(y), (y + P) * w + P);
+    return { data: p, value };
+  }
+  /* Second image, deformed with a displacement field (bilinear between vectors). */
+  function warp(sampleB, gx, gy, u, v, step, cw, ch) {
+    const nx = gx.count, ny = gy.count, C = new Float64Array(cw * ch), half = (cw - (nx - 1) * step) / 2;
+    for (let y = 0; y < ch; y++) {
+      const gyy = (y - half) / step, y0 = Math.floor(gyy), fy = gyy - y0;
+      const r0 = Math.min(Math.max(y0, 0), ny - 1) * nx, r1 = Math.min(Math.max(y0 + 1, 0), ny - 1) * nx;
+      for (let x = 0; x < cw; x++) {
+        const gxx = (x - half) / step, x0 = Math.floor(gxx), fx = gxx - x0;
+        const c0 = Math.min(Math.max(x0, 0), nx - 1), c1 = Math.min(Math.max(x0 + 1, 0), nx - 1);
+        const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+        C[y * cw + x] = sampleB(
+          x + gx.first + w00 * u[r0 + c0] + w10 * u[r0 + c1] + w01 * u[r1 + c0] + w11 * u[r1 + c1],
+          y + gy.first + w00 * v[r0 + c0] + w10 * v[r0 + c1] + w01 * v[r1 + c0] + w11 * v[r1 + c1]);
+      }
+    }
+    return C;
+  }
 
   /* Three-point Gaussian fit, or nine-point two-dimensional Gaussian fit (Nobach and Honkanen 2005). */
   function subpixel(c, n, px, py, method, out) {
@@ -671,35 +701,11 @@
     let ia = windows[0], step = o.step || ia / 2;
     if (W < ia || H < ia) throw new Error('The analysis region is smaller than the first interrogation window (' + ia + ' px).');
     const P = ia / 2, w = W + 2 * P, h = H + 2 * P;
-    const crop = img => {
-      const c = new Float64Array(W * H);
-      for (let y = 0; y < H; y++) c.set(img.data.subarray((ry + y) * a.w + rx, (ry + y) * a.w + rx + W), y * W);
-      return c;
-    };
-    const A0 = crop(a), B0 = crop(b), lo = fillMin(A0);
-    const pad = c => { const p = new Float64Array(w * h).fill(lo); for (let y = 0; y < H; y++) p.set(c.subarray(y * W, y * W + W), (y + P) * w + P); return p; };
-    const A = pad(A0), B = pad(B0), sampleB = makeSampler(B, w, h, o.deform);
+    const pa = padded(a, [rx, ry, W, H], P), A = pa.data, B = padded(b, [rx, ry, W, H], P, pa.value).data;
+    const sampleB = makeSampler(B, w, h, o.deform);
 
     let xs = null, ys = null, u = null, v = null, corr, type, u2, v2, oldDelta = 1, warning = null, sigU, sigV;
     const res = new Float64Array(3);
-    /* Second image, deformed with a displacement field (bilinear between vectors). */
-    const warp = (gx, gy, u, v, step, cw, ch) => {
-      const nx = gx.count, ny = gy.count, C = new Float64Array(cw * ch), half = (cw - (nx - 1) * step) / 2;
-      for (let y = 0; y < ch; y++) {
-        const gyy = (y - half) / step, y0 = Math.floor(gyy), fy = gyy - y0;
-        const r0 = Math.min(Math.max(y0, 0), ny - 1) * nx, r1 = Math.min(Math.max(y0 + 1, 0), ny - 1) * nx;
-        for (let x = 0; x < cw; x++) {
-          const gxx = (x - half) / step, x0 = Math.floor(gxx), fx = gxx - x0;
-          const c0 = Math.min(Math.max(x0, 0), nx - 1), c1 = Math.min(Math.max(x0 + 1, 0), nx - 1);
-          const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-          C[y * cw + x] = sampleB(
-            x + gx.first + w00 * u[r0 + c0] + w10 * u[r0 + c1] + w01 * u[r1 + c0] + w11 * u[r1 + c1],
-            y + gy.first + w00 * v[r0 + c0] + w10 * v[r0 + c1] + w01 * v[r1 + c0] + w11 * v[r1 + c1]);
-        }
-      }
-      return C;
-    };
-
     for (let pass = 0, rep = 0; pass < passes;) {
       const last = pass === passes - 1, deformed = pass > 0 || rep > 0;
       let prevU = null, prevV = null;
@@ -718,11 +724,7 @@
       if (rep === 0 && pass > 0) { ia = windows[pass]; step = ia / 2; }
 
       // Window grid, centered on the region (zero-based coordinates in the padded image)
-      const grid = (N) => {
-        const span = step * Math.floor(N / step), count = Math.floor((span - ia) / step) + 1;
-        return { first: P + Math.round(Math.max(0, N - (span - ia) - ia - 2) / 2), count };
-      };
-      const gx = grid(W), gy = grid(H), nx = gx.count, ny = gy.count, n = nx * ny;
+      const gx = grid(W, ia, step, P), gy = grid(H, ia, step, P), nx = gx.count, ny = gy.count, n = nx * ny;
       const nxs = Float64Array.from({ length: nx }, (_, i) => gx.first + i * step + ia / 2);
       const nys = Float64Array.from({ length: ny }, (_, i) => gy.first + i * step + ia / 2);
       if (deformed && rep === 0) { u = resample(u, xs, ys, nxs, nys); v = resample(v, xs, ys, nxs, nys); }
@@ -730,7 +732,7 @@
       xs = nxs; ys = nys;
 
       const cw = (nx - 1) * step + ia, ch = (ny - 1) * step + ia;
-      const C = deformed ? warp(gx, gy, u, v, step, cw, ch) : new Float64Array(cw * ch);
+      const C = deformed ? warp(sampleB, gx, gy, u, v, step, cw, ch) : new Float64Array(cw * ch);
       if (!deformed) for (let y = 0; y < ch; y++) C.set(B.subarray((y + gy.first) * w + gx.first, (y + gy.first) * w + gx.first + cw), y * cw);
 
       const correlate = makeCorrelator(ia, o.linearCorrelation && last), N2 = ia * ia;
@@ -837,7 +839,7 @@
       function correlationUncertainty() {
         const f = validate(u, v, nx, ny, { stdThreshold: 8, medianThreshold: 5 }), sigU = new Float32Array(n).fill(NaN), sigV = new Float32Array(n).fill(NaN);
         if (countNaN(f.u) === n) return { sigU, sigV };
-        const D = warp(gx, gy, inpaint(f.u, nx, ny), inpaint(f.v, nx, ny), step, cw, ch), wa = new Float64Array(ia * ia), wb = new Float64Array(ia * ia), out = new Float64Array(2);
+        const D = warp(sampleB, gx, gy, inpaint(f.u, nx, ny), inpaint(f.v, nx, ny), step, cw, ch), wa = new Float64Array(ia * ia), wb = new Float64Array(ia * ia), out = new Float64Array(2);
         for (let k = 0; k < n; k++) {
           if (!type[k] || u[k] !== u[k]) continue;
           const X = k % nx * step, Y = ((k / nx) | 0) * step;
@@ -855,6 +857,179 @@
       x: xs.map(q => q - P + rx), y: ys.map(q => q - P + ry), // zero-based pixel coordinates
       u, v, u2, v2, corr, sigU, sigV, type, firstPassRejected: warning
     };
+  }
+
+  /* ---------- Ensemble correlation ---------- */
+
+  /*
+   * One vector field from many image pairs: the correlation planes of all pairs are added
+   * before the peak is searched (after piv_FFTensemble of PIVlab). The state holds one pass:
+   *   state = ensembleStart(w, h, o)
+   *   until state.done: sum = ensembleSum(state), ensembleAdd(state, sum, a, b, mask) for every pair,
+   *   state = ensembleEnd(state, sum). Partial sums of several threads are joined with ensembleMerge.
+   */
+  function ensembleGrid(s, pass, step) {
+    const ia = s.o.windows[pass], P = ia / 2, [, , W, H] = s.roi, gx = grid(W, ia, step, P), gy = grid(H, ia, step, P);
+    const at = g => Float64Array.from({ length: g.count }, (_, i) => g.first + i * step); // window centers inside the region
+    return { ...s, pass, ia, step, gx, gy, xs: at(gx), ys: at(gy) };
+  }
+  function ensembleStart(w, h, o) {
+    if (!o.windows.length || o.windows.some(q => !(q >= 4) || q % 2)) throw new Error('Interrogation areas must be even numbers of at least 4 px.');
+    const roi = o.roi || [0, 0, w, h], ia = o.windows[0];
+    if (roi[2] < ia || roi[3] < ia) throw new Error('The analysis region is smaller than the first interrogation window (' + ia + ' px).');
+    return ensembleGrid({ o, roi, w, h, u: null, v: null, done: null }, 0, o.step || ia / 2);
+  }
+  function ensembleSum(s) {
+    const n = s.gx.count * s.gy.count;
+    return { R: new Float32Array(n * s.ia * s.ia), corr: new Float64Array(n), used: new Uint32Array(n), masked: new Uint32Array(n), pairs: 0 };
+  }
+  function ensembleMerge(a, b) {
+    for (const k of ['R', 'corr', 'used', 'masked']) for (let i = 0; i < a[k].length; i++) a[k][i] += b[k][i];
+    a.pairs += b.pairs;
+    return a;
+  }
+  function ensembleAdd(s, sum, a, b, mask) {
+    if (a.w !== s.w || a.h !== s.h || b.w !== s.w || b.h !== s.h) throw new Error('All images must have the same size.');
+    const { ia, step, gx, gy, roi, o } = s, P = ia / 2, w = roi[2] + 2 * P, h = roi[3] + 2 * P, nx = gx.count, ny = gy.count, N2 = ia * ia;
+    const pa = padded(a, roi, P), A = pa.data, B = padded(b, roi, P, pa.value).data, cw = (nx - 1) * step + ia, ch = (ny - 1) * step + ia;
+    const C = s.u && warp(makeSampler(B, w, h, o.deform), gx, gy, s.u, s.v, step, cw, ch);
+    const correlate = makeCorrelator(ia, o.linearCorrelation && s.pass === o.windows.length - 1), wa = new Float64Array(N2), wb = new Float64Array(N2), R = new Float64Array(N2);
+    sum.pairs++;
+    for (let k = 0; k < nx * ny; k++) {
+      const X = k % nx * step, Y = ((k / nx) | 0) * step, x0 = X + gx.first, y0 = Y + gy.first;
+      if (mask && mask[Math.min(Math.round(y0) + roi[1], s.h - 1) * s.w + Math.min(Math.round(x0) + roi[0], s.w - 1)]) { sum.masked[k]++; continue; }
+      let ma = 0, mb = 0;
+      for (let y = 0; y < ia; y++) for (let x = 0; x < ia; x++) {
+        const p = A[(y0 + y) * w + x0 + x], q = C ? C[(Y + y) * cw + X + x] : B[(y0 + y) * w + x0 + x];
+        wa[y * ia + x] = p; wb[y * ia + x] = q; ma += p; mb += q;
+      }
+      if (mb !== mb) continue; // window left the image
+      ma /= N2; mb /= N2;
+      let ab = 0, aa = 0, bb = 0;
+      for (let i = 0; i < N2; i++) { const p = wa[i] -= ma, q = wb[i] -= mb; ab += p * q; aa += p * p; bb += q * q; }
+      if (!(aa * bb > 0)) continue; // no texture
+      correlate(wa, wb, R);
+      for (let i = 0, j = k * N2; i < N2; i++) sum.R[j + i] += R[i];
+      sum.corr[k] += ab / Math.sqrt(aa * bb); sum.used[k]++;
+    }
+  }
+  function ensembleEnd(s, sum) {
+    const { ia, step, gx, gy, o, roi } = s, nx = gx.count, ny = gy.count, n = nx * ny, N2 = ia * ia, h = ia / 2;
+    const u = new Float64Array(n).fill(NaN), v = new Float64Array(n).fill(NaN), type = new Uint8Array(n).fill(1), R = new Float64Array(N2), res = new Float64Array(3);
+    for (let k = 0; k < n; k++) {
+      if (sum.masked[k] === sum.pairs) { type[k] = 0; continue; }
+      if (!sum.used[k]) continue;
+      let lo = Infinity, hi = -Infinity;
+      for (let i = 0; i < N2; i++) { const q = R[i] = sum.R[k * N2 + i]; if (q < lo) lo = q; if (q > hi) hi = q; }
+      if (!(hi > lo)) continue;
+      for (let i = 0; i < N2; i++) R[i] = (R[i] - lo) * 255 / (hi - lo);
+      if (o.noAutocorrelation) for (let y = 0; y < ia; y++) for (let x = 0; x < ia; x++) {
+        const dx = x - h, dy = y - h;
+        if (!s.u) { if (Math.abs(dx) < 2 && Math.abs(dy) < 2) R[y * ia + x] *= 1 - Math.exp(-(dx * dx + dy * dy) / 4.5); }
+        else if (ia > 8) R[y * ia + x] *= Math.min(1, Math.max(0, 4.5 - Math.hypot(dx, dy)));
+      }
+      let p = 0;
+      for (let i = 1; i < N2; i++) if (R[i] > R[p]) p = i;
+      const px = p % ia, k0 = 255 / R[p];
+      for (let i = 0; i < N2; i++) R[i] *= k0;
+      subpixel(R, ia, px, (p - px) / ia, o.subpixel, res);
+      u[k] = (s.u ? s.u[k] : 0) + res[0]; v[k] = (s.v ? s.v[k] : 0) + res[1];
+    }
+    if (s.pass === o.windows.length - 1) {
+      return {
+        ...s, done: {
+          w: nx, h: ny, window: ia, step, x: s.xs.map(q => q + roi[0]), y: s.ys.map(q => q + roi[1]),
+          u, v, corr: sum.corr.map((q, i) => sum.used[i] ? q / sum.used[i] : 0), type, pairs: sum.pairs, firstPassRejected: null
+        }
+      };
+    }
+    const f = validate(u, v, nx, ny, { stdThreshold: 4, medianThreshold: 1.5 });
+    if (countNaN(f.u) === n) throw new Error('No valid vector was found in pass ' + (s.pass + 1) + '. A larger interrogation area is recommended.');
+    const smooth = s.pass + 1 === o.windows.length - 1 ? undefined : 0.6, next = ensembleGrid(s, s.pass + 1, o.windows[s.pass + 1] / 2);
+    const map = a => resample(smoothn(inpaint(a, nx, ny), nx, ny, smooth), s.xs, s.ys, next.xs, next.ys);
+    return { ...next, u: map(f.u), v: map(f.v) };
+  }
+
+  /* ---------- Automatic masks ---------- */
+
+  /* Squared distance to the nearest marked pixel (Felzenszwalb and Huttenlocher 2012). */
+  function distance2(m, w, h) {
+    const F = 1e12, d = Float64Array.from(m, q => q ? 0 : F), N = Math.max(w, h), f = new Float64Array(N), v = new Int32Array(N), z = new Float64Array(N + 1);
+    const line = (s, t, n) => {
+      for (let i = 0; i < n; i++) f[i] = d[s + i * t];
+      let k = 0; v[0] = 0; z[0] = -Infinity; z[1] = Infinity;
+      for (let q = 1; q < n; q++) {
+        let x;
+        while ((x = (f[q] + q * q - f[v[k]] - v[k] * v[k]) / (2 * q - 2 * v[k])) <= z[k]) k--;
+        v[++k] = q; z[k] = x; z[k + 1] = Infinity;
+      }
+      for (let q = 0, j = 0; q < n; q++) { while (z[j + 1] < q) j++; d[s + q * t] = (q - v[j]) * (q - v[j]) + f[v[j]]; }
+    };
+    for (let x = 0; x < w; x++) line(x, w, h);
+    for (let y = 0; y < h; y++) line(y * w, 1, w);
+    return d;
+  }
+  const dilate = (m, w, h, r) => Uint8Array.from(distance2(m, w, h), q => q <= r * r ? 1 : 0);
+  const invert = m => m.map(q => q ? 0 : 1);
+  const erode = (m, w, h, r) => invert(dilate(invert(m), w, h, r));
+  /* Mean over a square neighborhood. Pixels outside the image count as zero, or are left out with edge = true. */
+  function boxMean(a, w, h, size, edge) {
+    const S = new Float64Array((w + 1) * (h + 1)), o = new Float64Array(w * h), r = size >> 1;
+    for (let y = 0; y < h; y++) for (let x = 0, s = 0; x < w; x++) { s += a[y * w + x]; S[(y + 1) * (w + 1) + x + 1] = S[y * (w + 1) + x + 1] + s; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1), y0 = Math.max(0, y - r) * (w + 1), y1 = Math.min(h, y + r + 1) * (w + 1);
+      o[y * w + x] = (S[y1 + x1] - S[y0 + x1] - S[y1 + x0] + S[y0 + x0]) / (edge ? (x1 - x0) * (y1 - y0) / (w + 1) : size * size);
+    }
+    return o;
+  }
+  /* Changes connected regions of equal value for which test(area, touchesBorder) is true. */
+  function regions(m, w, h, value, eight, test) {
+    const seen = new Uint8Array(w * h), o = m.slice(), stack = [];
+    for (let i = 0; i < seen.length; i++) if (!seen[i] && m[i] === value) {
+      const list = [i]; seen[i] = 1; stack.push(i);
+      let border = false;
+      while (stack.length) {
+        const p = stack.pop(), x = p % w, y = (p - x) / w;
+        if (!x || !y || x === w - 1 || y === h - 1) border = true;
+        for (let b = Math.max(0, y - 1); b <= Math.min(h - 1, y + 1); b++) for (let a = Math.max(0, x - 1); a <= Math.min(w - 1, x + 1); a++) {
+          const q = b * w + a;
+          if (seen[q] || m[q] !== value || (!eight && a !== x && b !== y)) continue;
+          seen[q] = 1; stack.push(q); list.push(q);
+        }
+      }
+      if (test(list.length, border)) for (const q of list) o[q] = 1 - value;
+    }
+    return o;
+  }
+  /*
+   * Mask of one image pair, after the mask generator of PIVlab. o: thresholds bright, dark, contrast (0 to 1, null = off),
+   * median (px, odd), smooth (opening radius), grow (px, negative = shrink), minArea (px), fill (holes).
+   */
+  function autoMask(a, b, o) {
+    const { w, h } = a, n = w * h, out = new Uint8Array(n), size = Math.max(1, o.median || 1) | 1, mean = a.data.map((q, i) => (q + b.data[i]) / 2);
+    // For a binary image the median equals the majority
+    const majority = m => size > 1 ? Uint8Array.from(boxMean(m, w, h, size), q => q > 0.5 ? 1 : 0) : m;
+    const finish = m => {
+      if (o.smooth > 0) m = dilate(erode(m, w, h, o.smooth), w, h, o.smooth);
+      if (o.grow > 0) m = dilate(m, w, h, o.grow);
+      if (o.grow < 0) m = erode(m, w, h, -o.grow);
+      if (o.minArea > 1) m = regions(m, w, h, 1, true, area => area < o.minArea);
+      if (o.fill) m = regions(m, w, h, 0, false, (area, border) => !border);
+      for (let i = 0; i < n; i++) out[i] |= m[i];
+    };
+    if (o.bright !== null) finish(majority(Uint8Array.from(mean, q => q > o.bright ? 1 : 0)));
+    if (o.dark !== null) finish(invert(majority(Uint8Array.from(mean, q => q > o.dark ? 1 : 0))));
+    if (o.contrast !== null) {
+      let top = 0;
+      for (const q of mean) if (q > top) top = q;
+      const g = new Float64Array(n);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = y * w + x, p = x < w - 1 ? i : i - 1, q = y < h - 1 ? i : i - w;
+        g[i] = (Math.abs(mean[p + 1] - mean[p]) + Math.abs(mean[q + w] - mean[q])) / 2 / (top || 1);
+      }
+      finish(Uint8Array.from(boxMean(g, w, h, 15, true), q => q > o.contrast ? 0 : 1));
+    }
+    return out;
   }
 
   /* ---------- Image enhancement ---------- */
@@ -1024,5 +1199,5 @@
     return { a: { w, h, data: a }, b: { w, h, data: b } };
   }
 
-  return { inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
+  return { ensembleStart, ensembleSum, ensembleAdd, ensembleMerge, ensembleEnd, autoMask, inPolygon, autoLimits, fillFromNeighbors, analyze, validateField, validate, preprocess, derive, average, synthetic, inpaint, medfilt, smoothn, resample, percentile, meanStd, makeCorrelator };
 });

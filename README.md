@@ -12,7 +12,7 @@ The menu bar follows PIVlab. Entries marked as planned are not available yet.
 
 1. **File:** load TIFF, PNG, JPEG or BMP images, export results and journal figures, save and load sessions.
 2. **Image settings:** enhance the images, define a region of interest and draw masks.
-3. **Analysis:** select one to four passes with decreasing interrogation areas and start the analysis.
+3. **Analysis:** select one to four passes with decreasing interrogation areas, or the ensemble correlation of all frames, and start the analysis.
 4. **Validation:** reject outliers and interpolate missing vectors.
 5. **Spatial calibration:** mark a known distance and enter the time step in milliseconds or the frame rate in frames per second. Results are then in SI (International System of Units) units.
 6. **Plot:** select the displayed parameter, time average, streamlines and appearance.
@@ -28,6 +28,9 @@ Results were compared with the original PIVlab code, executed in GNU Octave with
 |---|---|---|---|
 | PIVlab vortex street, 1024 x 765 px | 11 938 | 0.00003 | 0.0004 |
 | PIVlab jet, 1392 x 1040 px | 22 238 | 0.0003 | 0.013 |
+| PIVlab vortex street, ensemble of two pairs | 11 910 | 0.00001 | 0.0002 |
+
+The ensemble comparison uses one predictor per pass, placed at the vector positions of the previous pass.
 
 Synthetic images with known displacement are part of the test program:
 
@@ -53,6 +56,7 @@ npx http-server
 | `js/images.js` | Image decoding |
 | `js/session.js` | Session files |
 | `js/figure.js` | SVG and PNG figures |
+| `js/matfile.js` | MATLAB files |
 | `js/app.js` | User interface |
 | `docs/pivlab-features.md` | Feature comparison with PIVlab |
 
