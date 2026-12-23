@@ -1,3 +1,5 @@
+<picture><source media="(prefers-color-scheme: dark)" srcset="logo/logo-on-dark.svg"><img src="logo/logo-on-light.svg" alt="Browser PIV" height="64"></picture>
+
 # Browser PIV
 
 Particle image velocimetry (PIV) software that runs in a web browser. The algorithms are based on
@@ -68,6 +70,7 @@ npx http-server
 | `js/figure.js` | SVG and PNG figures |
 | `js/matfile.js` | MATLAB files |
 | `js/app.js` | User interface |
+| `logo/` | Logo, page icon and browser tab icon |
 | `docs/pivlab-features.md` | Feature comparison with PIVlab |
 
 ## Citation

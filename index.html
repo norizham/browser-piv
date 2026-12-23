@@ -5,12 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Browser PIV</title>
 <meta name="claude:search" content="Particle image velocimetry software that runs in the browser. A person opens particle image pairs, sets the interrogation windows and the calibration, and gets vector, speed and vorticity maps with data export. The menu bar follows PIVlab, with the panel of the selected step on the left and a dark image viewer on the right. Based on the algorithms of PIVlab.">
+<link rel="icon" href="logo/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="logo/favicon.svg" sizes="any" type="image/svg+xml">
+<link rel="apple-touch-icon" href="logo/icon-180.png">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
-  <div class="brand"><h1 id="appName">Browser PIV</h1><button type="button" id="devLine" data-open="about" hidden></button></div>
+  <div class="brand"><img src="logo/mark-on-dark.svg" width="36" height="36" alt=""><div><h1 id="appName">Browser PIV</h1><button type="button" id="devLine" data-open="about" hidden></button></div></div>
   <nav aria-label="Main menu">
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m0">File</button><ul id="m0" hidden><li><button type="button" id="newSession">New session</button></li><li><button type="button" data-open="images">Load images</button></li><li><button type="button" data-open="settings">Import settings</button></li><li><button type="button" data-open="session">Load session</button></li><li><button type="button" data-open="settings">Save current settings</button></li><li><button type="button" data-open="session">Save session</button></li><li><button type="button" data-open="export">Still image</button></li><li><button type="button" data-open="export">Text file</button></li><li><button type="button" data-open="export">MAT file</button></li><li><button type="button" data-open="export">Tecplot file</button></li><li><button type="button" data-open="export">ParaView VTK</button></li></ul></div>
     <div class="menu"><button type="button" aria-expanded="false" aria-controls="m1">Image settings</button><ul id="m1" hidden><li><button type="button" disabled>Camera calibration (lens / distortion) (planned)</button></li><li><button type="button" data-open="pre">Image pre-processing / enhancement</button></li><li><button type="button" data-open="quality">Image quality check</button></li><li><button type="button" data-open="roi">Define region of interest</button></li><li><button type="button" data-open="mask">Define masks (exclude regions from analysis)</button></li></ul></div>
